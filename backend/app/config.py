@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     S3_BUCKET: str = ""
     S3_REGION: str = "eu-central-1"
     S3_PREFIX: str = "staging"
+    ADMIN_EMAILS: str = ""
+    ADMIN_OWNER_IDS: str = ""
     CORS_ALLOW_ORIGIN_REGEX: str = (
         r"^https?://(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$"
         r"|^(chrome|edge|moz)-extension://.*$"

@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#fbf7ee">
+  <title>Адмін-панель — Hustle</title>
+  <link rel="icon" type="image/svg+xml" href="brand-favicon.svg?v=df13b21e">
+  <link rel="stylesheet" href="brand.css">
+  <link rel="stylesheet" href="admin.css?v=20261122">
+  <script src="admin.js?v=20261122" defer></script>
+</head>
+<body>
+  <div class="admin-shell">
+    <header class="admin-topbar">
+      <a class="admin-brand" href="/prototype/app.html" aria-label="Hustle, до робочого простору">
+        <span class="wordmark brand-lockup">
+          <img class="brand-initial" src="brand-mark.svg?v=ec6dfa4f" alt="" aria-hidden="true">
+          <span class="brand-name" aria-hidden="true">ustle<span class="brand-stop">.</span></span>
+        </span>
+        <span class="admin-badge">Admin</span>
+      </a>
+      <div class="admin-actions">
+        <span class="admin-user-pill" id="admin-user-pill" hidden></span>
+        <button type="button" class="btn" id="refresh-btn">Оновити</button>
+        <a class="btn" href="/prototype/app.html">У простір</a>
+      </div>
+    </header>
+
+    <section class="gate-card" id="admin-gate" hidden></section>
+
+    <main id="admin-content" hidden>
+      <section class="kpi-grid" id="kpi-grid" aria-label="Показники бази даних"></section>
+
+      <section class="panel-grid">
+        <article class="panel-card">
+          <div class="panel-header">
+            <h2>Стан сервера і Moodle</h2>
+            <div class="toolbar">
+              <button type="button" class="btn" id="test-moodle-btn">Перевірити Moodle</button>
+              <button type="button" class="btn" id="clear-cache-btn">Очистити кеш</button>
+            </div>
+          </div>
+          <dl class="kv-list" id="system-kv"></dl>
+          <div class="action-feedback" id="action-feedback" hidden></div>
+        </article>
+
+        <article class="panel-card">
+          <div class="panel-header">
+            <h2>ШІ-провайдер</h2>
+          </div>
+          <dl class="kv-list" id="ai-kv"></dl>
+        </article>
+      </section>
+
+      <section class="panel-card" style="margin-bottom: 1.5rem;">
+        <div class="panel-header">
+          <h2>Користувачі</h2>
+          <div class="toolbar">
+            <input type="search" class="search-input" id="user-search" placeholder="Пошук за email, ім’ям, Moodle..." aria-label="Пошук користувачів">
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Користувач</th>
+                <th>Email</th>
+                <th>Moodle</th>
+                <th>Курси</th>
+                <th>Особистий AI</th>
+                <th>Остання активність</th>
+              </tr>
+            </thead>
+            <tbody id="users-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel-card">
+        <div class="panel-header">
+          <h2>Останні курси</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Курс</th>
+                <th>Власник</th>
+                <th>Джерело</th>
+                <th>Теми</th>
+                <th>Оновлено</th>
+              </tr>
+            </thead>
+            <tbody id="courses-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

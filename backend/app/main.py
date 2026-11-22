@@ -14,7 +14,7 @@ from app.routers import hustle_extension
 from app.core.exceptions import MoodleAuthError, MoodleConnectionError, MoodleException, UnauthorizedError
 from app.core.security import refresh_session_cookies
 from app.core.authorities import get_authority, list_authorities
-from app.routers import auth, courses, assignments, grades, system, events, authorities, workspace, calendar
+from app.routers import admin, auth, courses, assignments, grades, system, events, authorities, workspace, calendar
 from app.services.build_queue import get_build_queue
 from app.services.workspace_store import get_workspace_store
 from app.routers import learning
@@ -138,6 +138,7 @@ app.include_router(events.router)
 app.include_router(authorities.router)
 app.include_router(workspace.router)
 app.include_router(calendar.router)
+app.include_router(admin.router)
 
 # Mount Static & Templates from frontend/
 current_dir = Path(__file__).resolve().parent

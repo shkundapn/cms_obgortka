@@ -331,7 +331,7 @@ async def test_timeout_on_primary_model_falls_back_to_gemini_25_flash(monkeypatc
     out = await GeminiService(api_key="test-fallback-key", model="gemini-3.8-flash").generate_content("Ping")
     assert out == "FALLBACK_OK"
     assert any("gemini-3.8-flash" in u for u in seen_urls)
-    assert any("gemini-3.6-flash" in u for u in seen_urls)
+    assert any("gemini-3.1-flash-lite" in u for u in seen_urls)
 
 
 @pytest.mark.asyncio

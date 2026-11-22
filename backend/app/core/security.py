@@ -153,6 +153,65 @@ def get_optional_platform_session(request: Request, settings: Optional[Settings]
     return None
 
 
+@dataclass(frozen=True)
+class AdminIdentity:
+    """Normalized identity used for fail-closed admin checks."""
+
+    owner_id: str
+    email: str
+    fullname: str
+
+
+def parse_admin_csv(raw: str, lower: bool = False) -> set[str]:
+    """Parse comma-separated admin identifiers from configuration."""
+    items = [part.strip() for part in (raw or "").split(",") if part.strip()]
+    return {item.lower() for item in items} if lower else set(items)
+
+
+def extract_admin_identity(request: Request, settings: Optional[Settings] = None) -> Optional[AdminIdentity]:
+    """Extract the caller's verified platform identity (or Moodle owner fallback) from request auth."""
+    if settings is None:
+        settings = get_settings()
+
+    platform_payload = get_optional_platform_session(request, settings)
+    if platform_payload:
+        return AdminIdentity(
+            owner_id=str(platform_payload.get("owner_id") or ""),
+            email=str(platform_payload.get("email") or ""),
+            fullname=str(platform_payload.get("fullname") or ""),
+        )
+
+    moodle_token = request.cookies.get(settings.COOKIE_NAME)
+    if moodle_token:
+        try:
+            payload = decode_session_jwt(moodle_token, settings)
+        except Exception:
+            payload = None
+        if payload and payload.get("user_id"):
+            site_url = str(payload.get("site_url") or settings.clean_moodle_url)
+            return AdminIdentity(
+                owner_id=build_moodle_owner_id(site_url, payload["user_id"]),
+                email="",
+                fullname=str(payload.get("fullname") or payload.get("username") or ""),
+            )
+    return None
+
+
+def is_identity_admin(identity: Optional[AdminIdentity], settings: Optional[Settings] = None) -> bool:
+    """Return True iff the extracted identity explicitly matches configured admin emails or owner IDs."""
+    if identity is None:
+        return False
+    if settings is None:
+        settings = get_settings()
+    allowed_emails = parse_admin_csv(settings.ADMIN_EMAILS, lower=True)
+    allowed_owners = parse_admin_csv(settings.ADMIN_OWNER_IDS, lower=False)
+    if not allowed_emails and not allowed_owners:
+        return False
+    email_match = bool(identity.email and identity.email.lower() in allowed_emails)
+    owner_match = bool(identity.owner_id and identity.owner_id in allowed_owners)
+    return email_match or owner_match
+
+
 def create_workspace_jwt(owner_id: str, settings: Optional[Settings] = None) -> str:
     """Sign an isolated workspace identity token (contains zero Moodle secrets)."""
     if settings is None:

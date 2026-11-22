@@ -167,3 +167,78 @@ def test_admin_overview_users_courses_and_cache_clear(monkeypatch, tmp_path):
         assert cleared.json()["status"] == "ok"
     finally:
         get_settings.cache_clear()
+
+
+def test_admin_multi_email_list_and_auth_status_is_admin(monkeypatch, tmp_path):
+    db_file = tmp_path / "admin_multi_test.db"
+    monkeypatch.setenv("WORKSPACE_DB_PATH", str(db_file))
+    monkeypatch.setenv(
+        "ADMIN_EMAILS",
+        "shkunda.pn@ucu.edu.ua, y.melnyk.pn@ucu.edu.ua, kastranets.pn@ucu.edu.ua",
+    )
+    get_settings.cache_clear()
+    store = WorkspaceStore(db_path=str(db_file))
+    monkeypatch.setattr("app.routers.admin.get_workspace_store", lambda: store)
+    monkeypatch.setattr("app.routers.auth.get_workspace_store", lambda: store)
+    try:
+        client = TestClient(app)
+        assert client.get("/api/auth/status").json()["is_admin"] is False
+
+        for idx, admin_email in enumerate(
+            ("shkunda.pn@ucu.edu.ua", "Y.Melnyk.PN@ucu.edu.ua", "kastranets.pn@ucu.edu.ua")
+        ):
+            _, admin_cookies = _make_platform_cookie(admin_email, google_sub=f"sub-adm-{idx}")
+            st = client.get("/api/auth/status", cookies=admin_cookies)
+            assert st.status_code == 200
+            assert st.json()["is_admin"] is True
+            ov = client.get("/api/admin/overview", cookies=admin_cookies)
+            assert ov.status_code == 200
+
+        _, student_cookies = _make_platform_cookie("student@ucu.edu.ua", google_sub="sub-stu-1")
+        st_stu = client.get("/api/auth/status", cookies=student_cookies)
+        assert st_stu.status_code == 200
+        assert st_stu.json()["is_admin"] is False
+        assert client.get("/api/admin/overview", cookies=student_cookies).status_code == 403
+    finally:
+        get_settings.cache_clear()
+
+
+def test_admin_google_oauth_next_allowlist(monkeypatch):
+    import httpx
+    from urllib.parse import parse_qs, urlparse
+
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "test-cid")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "test-csec")
+    monkeypatch.setenv("GOOGLE_REDIRECT_URI", "http://testserver/api/auth/google/callback")
+    get_settings.cache_clear()
+    try:
+        client = TestClient(app)
+
+        # Allowlisted /hustle/admin.html redirects back to /hustle/admin.html after Google callback
+        login_res = client.get("/api/auth/google/login?redirect=false&next=/hustle/admin.html")
+        assert login_res.status_code == 200
+        state_val = parse_qs(urlparse(login_res.json()["auth_url"]).query)["state"][0]
+
+        def fake_google(request: httpx.Request) -> httpx.Response:
+            url = str(request.url)
+            if "oauth2.googleapis.com/token" in url:
+                return httpx.Response(200, json={"access_token": "tok"})
+            if "openidconnect.googleapis.com/v1/userinfo" in url:
+                return httpx.Response(200, json={"sub": "sub-y", "email": "y.melnyk.pn@ucu.edu.ua", "name": "Yurii"})
+            return httpx.Response(404)
+
+        real_async = httpx.AsyncClient
+        monkeypatch.setattr("app.routers.auth.httpx.AsyncClient", lambda **kw: real_async(transport=httpx.MockTransport(fake_google)))
+        cb = client.get(f"/api/auth/google/callback?code=c1&state={state_val}", follow_redirects=False)
+        assert cb.status_code == 302
+        assert cb.headers["location"] == "/hustle/admin.html"
+
+        # Untrusted external ?next= must NOT be honored
+        bad_login = client.get("/api/auth/google/login?redirect=false&next=https://evil.example/phish")
+        assert bad_login.status_code == 200
+        bad_state = parse_qs(urlparse(bad_login.json()["auth_url"]).query)["state"][0]
+        bad_cb = client.get(f"/api/auth/google/callback?code=c2&state={bad_state}", follow_redirects=False)
+        assert bad_cb.status_code == 302
+        assert bad_cb.headers["location"] == "/"
+    finally:
+        get_settings.cache_clear()

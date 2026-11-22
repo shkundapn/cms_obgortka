@@ -65,3 +65,4 @@ class PlatformAccountStatus(BaseModel):
     moodle_url: Optional[str] = None
     moodle_user_id: Optional[int] = None
     moodle_username: Optional[str] = None
+    is_admin: bool = False

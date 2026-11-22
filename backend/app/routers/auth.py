@@ -17,8 +17,10 @@ from app.core.security import (
     create_platform_jwt,
     create_session_jwt,
     decode_session_jwt,
+    extract_admin_identity,
     get_current_user_session,
     get_optional_platform_session,
+    is_identity_admin,
     refresh_session_cookies,
     resolve_workspace_owner,
     validate_moodle_target_url,
@@ -365,6 +367,7 @@ def _issue_platform_session_cookie(
 @router.get("/google/login")
 async def google_oauth_login(
     redirect: bool = Query(default=True),
+    next: Optional[str] = Query(default=None),
 ):
     """Start Google OAuth2 sign-in flow so platform accounts never require passwords."""
     settings = get_settings()
@@ -375,7 +378,10 @@ async def google_oauth_login(
         )
 
     state_nonce = secrets.token_urlsafe(24)
-    state_jwt = create_session_jwt({"token_type": "oauth_state", "oauth_state": state_nonce}, settings)
+    state_payload: Dict[str, Any] = {"token_type": "oauth_state", "oauth_state": state_nonce}
+    if next == "/hustle/admin.html":
+        state_payload["next_path"] = "/hustle/admin.html"
+    state_jwt = create_session_jwt(state_payload, settings)
     params = urlencode(
         {
             "client_id": settings.GOOGLE_CLIENT_ID,
@@ -517,7 +523,10 @@ async def google_oauth_callback(
         res.headers["content-length"] = str(len(res.body))
         return res
 
-    return_url = "/hustle/app.html" if request.cookies.get("hustle_oauth_return") == "workspace" else "/"
+    if decoded_state.get("next_path") == "/hustle/admin.html":
+        return_url = "/hustle/admin.html"
+    else:
+        return_url = "/hustle/app.html" if request.cookies.get("hustle_oauth_return") == "workspace" else "/"
     redir = RedirectResponse(url=return_url, status_code=status.HTTP_302_FOUND)
     redir.delete_cookie("hustle_oauth_return", path="/")
     _issue_platform_session_cookie(redir, google_sub, email, fullname, picture_url, request=request)
@@ -722,4 +731,5 @@ async def get_auth_status(request: Request, response: Response):
         moodle_url=(moodle_session or {}).get("site_url") or (user_row or {}).get("linked_moodle_url"),
         moodle_user_id=(moodle_session or {}).get("user_id") or (user_row or {}).get("linked_moodle_user_id"),
         moodle_username=(moodle_session or {}).get("sub") or (user_row or {}).get("linked_moodle_username"),
+        is_admin=is_identity_admin(extract_admin_identity(request, settings), settings),
     )

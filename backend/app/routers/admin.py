@@ -11,7 +11,12 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
 from app.config import get_settings, Settings
-from app.core.security import decode_platform_jwt, decode_session_jwt
+from app.core.security import (
+    AdminIdentity,
+    extract_admin_identity,
+    is_identity_admin,
+    parse_admin_csv,
+)
 from app.routers.system import check_moodle_health
 from app.services.academic_cache import get_academic_cache
 from app.services.workspace_store import get_workspace_store
@@ -21,58 +26,17 @@ router = APIRouter(prefix="/api/admin", tags=["Admin"])
 _PROCESS_STARTED_AT = time.time()
 
 
-@dataclass(frozen=True)
-class AdminIdentity:
-    owner_id: str
-    email: str
-    fullname: str
-
-
-def _parse_csv_set(raw: str, lower: bool = False) -> set[str]:
-    items = [part.strip() for part in (raw or "").split(",") if part.strip()]
-    return {item.lower() for item in items} if lower else set(items)
-
-
-def _extract_identity(request: Request, settings: Settings) -> Optional[AdminIdentity]:
-    platform_token = request.cookies.get(settings.PLATFORM_COOKIE_NAME)
-    if platform_token:
-        payload = decode_platform_jwt(platform_token, settings)
-        if payload:
-            return AdminIdentity(
-                owner_id=str(payload.get("owner_id") or ""),
-                email=str(payload.get("email") or ""),
-                fullname=str(payload.get("fullname") or ""),
-            )
-
-    moodle_token = request.cookies.get(settings.COOKIE_NAME)
-    if moodle_token:
-        try:
-            payload = decode_session_jwt(moodle_token, settings)
-        except Exception:
-            payload = None
-        if payload and payload.get("user_id"):
-            site_url = str(payload.get("site_url") or settings.clean_moodle_url)
-            from app.core.security import build_moodle_owner_id
-
-            return AdminIdentity(
-                owner_id=build_moodle_owner_id(site_url, payload["user_id"]),
-                email="",
-                fullname=str(payload.get("fullname") or payload.get("username") or ""),
-            )
-    return None
-
-
 async def require_admin(request: Request) -> AdminIdentity:
     settings = get_settings()
-    identity = _extract_identity(request, settings)
+    identity = extract_admin_identity(request, settings)
     if identity is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Потрібна авторизація для доступу до адмін-панелі.",
         )
 
-    allowed_emails = _parse_csv_set(settings.ADMIN_EMAILS, lower=True)
-    allowed_owners = _parse_csv_set(settings.ADMIN_OWNER_IDS, lower=False)
+    allowed_emails = parse_admin_csv(settings.ADMIN_EMAILS, lower=True)
+    allowed_owners = parse_admin_csv(settings.ADMIN_OWNER_IDS, lower=False)
     if not allowed_emails and not allowed_owners:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -83,9 +47,7 @@ async def require_admin(request: Request) -> AdminIdentity:
             },
         )
 
-    email_match = bool(identity.email and identity.email.lower() in allowed_emails)
-    owner_match = bool(identity.owner_id and identity.owner_id in allowed_owners)
-    if not (email_match or owner_match):
+    if not is_identity_admin(identity, settings):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={

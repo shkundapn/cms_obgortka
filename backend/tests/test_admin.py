@@ -109,6 +109,15 @@ def test_admin_overview_users_courses_and_cache_clear(monkeypatch, tmp_path):
                 """,
                 ("ck-1", "moodle:vns.lpnu.ua:42", 202, 1, "c1", 55, "Intro", "Big-O notation basics", "h1",),
             )
+            conn.execute(
+                """
+                INSERT INTO module_chunks (
+                    chunk_key, owner_id, course_id, topic_index, chunk_id, module_id, modname, heading, content_text, module_hash, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                """,
+                ("ck-ucu-1", "google:sub-admin-1", 101, 1, "c2", 77, "resource", "UCU Slides", "Vector spaces definition", "h2"),
+            )
 
         _, cookies = _make_platform_cookie("boss@ucu.edu.ua", google_sub="sub-admin-1", fullname="Admin Boss")
         client = TestClient(app)
@@ -139,6 +148,15 @@ def test_admin_overview_users_courses_and_cache_clear(monkeypatch, tmp_path):
         chunks = client.get("/api/admin/materials/stg-1/chunks", cookies=cookies)
         assert chunks.status_code == 200
         assert chunks.json()["chunks"][0]["content_text"] == "Big-O notation basics"
+
+        ucu_mats = client.get("/api/admin/materials?q=UCU", cookies=cookies)
+        assert ucu_mats.status_code == 200
+        ucu_list = ucu_mats.json()["materials"]
+        assert len(ucu_list) == 1
+        assert ucu_list[0]["staging_id"].startswith("chunk:")
+        ucu_chunks = client.get(f"/api/admin/materials/{ucu_list[0]['staging_id']}/chunks", cookies=cookies)
+        assert ucu_chunks.status_code == 200
+        assert ucu_chunks.json()["chunks"][0]["content_text"] == "Vector spaces definition"
 
         courses = client.get("/api/admin/courses", cookies=cookies)
         assert courses.status_code == 200

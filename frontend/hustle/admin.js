@@ -283,9 +283,11 @@
         const isOpen = shouldAutoOpen || idx === 0;
         const rowsHtml = g.items
           .map((m) => {
-            const statePill = m.purged
-              ? '<span class="status-pill status-ok">очищено після парсингу</span>'
-              : `<span class="status-pill status-warn">${escapeHtml(m.status || "staging")}</span>`;
+            const statePill = m.status === "parsed_module"
+              ? '<span class="status-pill status-ok">модуль Moodle</span>'
+              : (m.purged
+                  ? '<span class="status-pill status-ok">очищено після парсингу</span>'
+                  : `<span class="status-pill status-warn">${escapeHtml(m.status || "staging")}</span>`);
             const chunksBtn = m.chunks_count > 0
               ? `<button type="button" class="btn btn-sm" data-staging-id="${escapeHtml(m.staging_id)}">Текст (${escapeHtml(m.chunks_count)})</button>`
               : '<span class="mono">0 фрагм.</span>';
@@ -396,7 +398,7 @@
     const [ov, us, ma, co] = await Promise.all([
       apiJson("/api/admin/overview"),
       apiJson("/api/admin/users?limit=500"),
-      apiJson("/api/admin/materials?limit=500"),
+      apiJson("/api/admin/materials?limit=1500"),
       apiJson("/api/admin/courses?limit=500"),
     ]);
 

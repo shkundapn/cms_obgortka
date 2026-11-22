@@ -1,4 +1,6 @@
+import base64
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import sqlite3
 import time
@@ -406,77 +408,160 @@ async def list_admin_courses(
     }
 
 
+def _encode_chunk_ref(owner_id: str, course_id: int, module_id: int, modname: str) -> str:
+    raw = json.dumps([owner_id, course_id, module_id, modname], ensure_ascii=False).encode("utf-8")
+    return "chunk:" + base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_chunk_ref(ref: str) -> Optional[tuple[str, int, int, str]]:
+    if not ref.startswith("chunk:"):
+        return None
+    b64 = ref[6:]
+    b64 += "=" * (-len(b64) % 4)
+    try:
+        data = json.loads(base64.urlsafe_b64decode(b64.encode("ascii")).decode("utf-8"))
+        if isinstance(data, list) and len(data) == 4:
+            return str(data[0]), int(data[1]), int(data[2]), str(data[3])
+    except Exception:
+        return None
+    return None
+
+
 @router.get("/materials")
 async def list_admin_materials(
-    limit: int = 300,
+    limit: int = 1000,
     q: str = "",
     admin: AdminIdentity = Depends(require_admin),
 ) -> Dict[str, Any]:
     store = get_workspace_store()
-    bounded_limit = max(1, min(limit, 1000))
-    needle = f"%{q.strip().lower()}%"
+    bounded_limit = max(1, min(limit, 2000))
+    needle = q.strip().lower()
+
+    materials: List[Dict[str, Any]] = []
+    covered_modules: set[tuple[str, int, int]] = set()
 
     with sqlite3.connect(store.db_path) as conn:
         conn.row_factory = sqlite3.Row
-        if not _table_exists(conn, "temp_staging"):
-            return {"materials": [], "total": 0}
-        rows = conn.execute(
-            """
-            SELECT
-                s.staging_id,
-                s.owner_id,
-                s.course_id,
-                s.module_id,
-                s.filename,
-                s.content_type,
-                s.size_bytes,
-                s.safety_status,
-                s.status,
-                s.created_at,
-                s.purged_at,
-                c.title AS course_title,
-                c.authority,
-                c.moodle_url,
-                u.email AS owner_email,
-                u.fullname AS owner_name,
-                (SELECT COUNT(*) FROM module_chunks m
-                 WHERE m.owner_id = s.owner_id AND m.course_id = s.course_id AND m.module_id = s.module_id) AS chunks_count
-            FROM temp_staging s
-            LEFT JOIN workspace_courses c ON c.owner_id = s.owner_id AND c.course_id = s.course_id
-            LEFT JOIN platform_users u ON u.owner_id = s.owner_id
-            WHERE (? = '%%'
-                OR LOWER(s.filename) LIKE ?
-                OR LOWER(COALESCE(c.title, '')) LIKE ?
-                OR LOWER(COALESCE(u.email, '')) LIKE ?
-                OR LOWER(COALESCE(u.fullname, '')) LIKE ?
-                OR LOWER(COALESCE(c.authority, '')) LIKE ?
-                OR LOWER(s.owner_id) LIKE ?)
-            ORDER BY s.created_at DESC
-            LIMIT ?
-            """,
-            (needle, needle, needle, needle, needle, needle, needle, bounded_limit),
-        ).fetchall()
+        if _table_exists(conn, "temp_staging"):
+            rows = conn.execute(
+                """
+                SELECT
+                    s.staging_id,
+                    s.owner_id,
+                    s.course_id,
+                    s.module_id,
+                    s.filename,
+                    s.content_type,
+                    s.size_bytes,
+                    s.safety_status,
+                    s.status,
+                    s.created_at,
+                    s.purged_at,
+                    c.title AS course_title,
+                    c.authority,
+                    c.moodle_url,
+                    u.email AS owner_email,
+                    u.fullname AS owner_name,
+                    (SELECT COUNT(*) FROM module_chunks m
+                     WHERE m.owner_id = s.owner_id AND m.course_id = s.course_id AND m.module_id = s.module_id) AS chunks_count
+                FROM temp_staging s
+                LEFT JOIN workspace_courses c ON c.owner_id = s.owner_id AND c.course_id = s.course_id
+                LEFT JOIN platform_users u ON u.owner_id = s.owner_id
+                ORDER BY s.created_at DESC
+                """
+            ).fetchall()
+            for r in rows:
+                mod_id = int(r["module_id"] or 0)
+                if mod_id > 0:
+                    covered_modules.add((str(r["owner_id"]), int(r["course_id"]), mod_id))
+                materials.append(
+                    {
+                        "staging_id": r["staging_id"],
+                        "owner_id": r["owner_id"],
+                        "owner_label": r["owner_name"] or r["owner_email"] or r["owner_id"],
+                        "course_id": int(r["course_id"]),
+                        "course_title": r["course_title"] or f"Course #{r['course_id']}",
+                        "institution": _format_institution(r["authority"], r["moodle_url"], r["owner_id"]),
+                        "module_id": mod_id,
+                        "filename": r["filename"],
+                        "content_type": r["content_type"],
+                        "size_bytes": int(r["size_bytes"] or 0),
+                        "safety_status": r["safety_status"],
+                        "status": r["status"],
+                        "purged": bool(r["purged_at"]),
+                        "chunks_count": int(r["chunks_count"] or 0),
+                        "created_at": r["created_at"],
+                    }
+                )
 
-    materials = [
-        {
-            "staging_id": r["staging_id"],
-            "owner_id": r["owner_id"],
-            "owner_label": r["owner_name"] or r["owner_email"] or r["owner_id"],
-            "course_id": int(r["course_id"]),
-            "course_title": r["course_title"] or f"Course #{r['course_id']}",
-            "institution": _format_institution(r["authority"], r["moodle_url"], r["owner_id"]),
-            "module_id": int(r["module_id"] or 0),
-            "filename": r["filename"],
-            "content_type": r["content_type"],
-            "size_bytes": int(r["size_bytes"] or 0),
-            "safety_status": r["safety_status"],
-            "status": r["status"],
-            "purged": bool(r["purged_at"]),
-            "chunks_count": int(r["chunks_count"] or 0),
-            "created_at": r["created_at"],
-        }
-        for r in rows
-    ]
+        if _table_exists(conn, "module_chunks"):
+            chunk_rows = conn.execute(
+                """
+                SELECT
+                    m.owner_id,
+                    m.course_id,
+                    m.module_id,
+                    m.modname,
+                    MIN(m.heading) AS heading,
+                    SUM(LENGTH(m.content_text)) AS text_bytes,
+                    COUNT(*) AS chunks_count,
+                    MAX(m.updated_at) AS updated_at,
+                    MAX(m.safety_status) AS safety_status,
+                    c.title AS course_title,
+                    c.authority,
+                    c.moodle_url,
+                    u.email AS owner_email,
+                    u.fullname AS owner_name
+                FROM module_chunks m
+                LEFT JOIN workspace_courses c ON c.owner_id = m.owner_id AND c.course_id = m.course_id
+                LEFT JOIN platform_users u ON u.owner_id = m.owner_id
+                GROUP BY m.owner_id, m.course_id, m.module_id, m.modname
+                ORDER BY MAX(m.updated_at) DESC
+                """
+            ).fetchall()
+            for r in chunk_rows:
+                key = (str(r["owner_id"]), int(r["course_id"]), int(r["module_id"] or 0))
+                if key[2] > 0 and key in covered_modules:
+                    continue
+                materials.append(
+                    {
+                        "staging_id": _encode_chunk_ref(key[0], key[1], key[2], str(r["modname"] or "resource")),
+                        "owner_id": r["owner_id"],
+                        "owner_label": r["owner_name"] or r["owner_email"] or r["owner_id"],
+                        "course_id": key[1],
+                        "course_title": r["course_title"] or f"Course #{key[1]}",
+                        "institution": _format_institution(r["authority"], r["moodle_url"], r["owner_id"]),
+                        "module_id": key[2],
+                        "filename": r["heading"] or f"{r['modname']} #{key[2]}",
+                        "content_type": f"moodle/{r['modname'] or 'resource'}",
+                        "size_bytes": int(r["text_bytes"] or 0),
+                        "safety_status": r["safety_status"] or "safe_material",
+                        "status": "parsed_module",
+                        "purged": True,
+                        "chunks_count": int(r["chunks_count"] or 0),
+                        "created_at": r["updated_at"],
+                    }
+                )
+
+    if needle:
+        materials = [
+            m
+            for m in materials
+            if needle
+            in " ".join(
+                [
+                    m["filename"] or "",
+                    m["course_title"] or "",
+                    m["owner_label"] or "",
+                    m["owner_id"] or "",
+                    m["institution"] or "",
+                    m["content_type"] or "",
+                ]
+            ).lower()
+        ]
+
+    materials.sort(key=lambda m: m.get("created_at") or "", reverse=True)
+    materials = materials[:bounded_limit]
     return {"materials": materials, "total": len(materials)}
 
 
@@ -486,8 +571,42 @@ async def get_material_chunks(
     admin: AdminIdentity = Depends(require_admin),
 ) -> Dict[str, Any]:
     store = get_workspace_store()
+    chunk_ref = _decode_chunk_ref(staging_id)
     with sqlite3.connect(store.db_path) as conn:
         conn.row_factory = sqlite3.Row
+        if chunk_ref is not None:
+            owner_id, course_id, module_id, modname = chunk_ref
+            chunks = conn.execute(
+                """
+                SELECT chunk_id, heading, modname, content_text, safety_status, updated_at
+                FROM module_chunks
+                WHERE owner_id = ? AND course_id = ? AND module_id = ? AND modname = ?
+                ORDER BY order_index ASC
+                LIMIT 100
+                """,
+                (owner_id, course_id, module_id, modname),
+            ).fetchall()
+            if not chunks:
+                raise HTTPException(status_code=404, detail="Матеріал не знайдено.")
+            total_bytes = sum(len((c["content_text"] or "").encode("utf-8")) for c in chunks)
+            return {
+                "staging_id": staging_id,
+                "filename": chunks[0]["heading"] or f"{modname} #{module_id}",
+                "content_type": f"moodle/{modname}",
+                "size_bytes": total_bytes,
+                "chunks": [
+                    {
+                        "chunk_id": c["chunk_id"],
+                        "heading": c["heading"],
+                        "modname": c["modname"],
+                        "content_text": c["content_text"],
+                        "safety_status": c["safety_status"],
+                        "updated_at": c["updated_at"],
+                    }
+                    for c in chunks
+                ],
+            }
+
         item = conn.execute(
             "SELECT staging_id, owner_id, course_id, module_id, filename, content_type, size_bytes FROM temp_staging WHERE staging_id = ?",
             (staging_id,),
@@ -500,7 +619,7 @@ async def get_material_chunks(
             FROM module_chunks
             WHERE owner_id = ? AND course_id = ? AND module_id = ?
             ORDER BY order_index ASC
-            LIMIT 50
+            LIMIT 100
             """,
             (item["owner_id"], item["course_id"], item["module_id"]),
         ).fetchall()

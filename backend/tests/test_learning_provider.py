@@ -358,6 +358,29 @@ async def test_fast_model_routing_and_zero_thinking_budget_for_flashcards(monkey
     assert seen[0][1].get("thinkingConfig") == {"thinkingBudget": 0}
 
 
+@pytest.mark.asyncio
+async def test_vertex_403_falls_back_to_server_gemini_api_key(monkeypatch):
+    seen_hosts = []
+
+    def handle(request):
+        seen_hosts.append(request.url.host)
+        if "aiplatform.googleapis.com" in request.url.host:
+            return httpx.Response(403, json={"error": {"message": "Access requires an eligible paid billing account"}})
+        assert request.headers.get("x-goog-api-key") == "studio-fallback-key"
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "STUDIO_FALLBACK_OK"}]}}]})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(handle), **kwargs))
+    monkeypatch.setenv("VERTEX_AI_ACCESS_TOKEN", "fake-vertex-token")
+    svc = GeminiService(model="gemini-2.5-flash")
+    svc.vertex_project = "causal-medium-515110-b2"
+    svc.fallback_api_key = "studio-fallback-key"
+    out = await svc.generate_content("Ping")
+    assert out == "STUDIO_FALLBACK_OK"
+    assert any("aiplatform.googleapis.com" in h for h in seen_hosts)
+    assert any("generativelanguage.googleapis.com" in h for h in seen_hosts)
+
+
 def test_prepare_topic_requires_key_and_owner(context):
     client, store = context
     bundle = seed(client)

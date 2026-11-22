@@ -90,15 +90,19 @@ class GeminiService:
         if explicit_key:
             self.api_key = explicit_key
             self.vertex_project = ""
+            self.fallback_api_key = ""
         elif personal_key:
             self.api_key = personal_key
             self.vertex_project = ""
+            self.fallback_api_key = ""
         elif (settings.VERTEX_AI_PROJECT or "").strip():
             self.api_key = ""
             self.vertex_project = settings.VERTEX_AI_PROJECT.strip()
+            self.fallback_api_key = (settings.GEMINI_API_KEY or "").strip()
         else:
             self.api_key = ((provider.api_key if provider else None) or settings.GEMINI_API_KEY or "").strip()
             self.vertex_project = ""
+            self.fallback_api_key = ""
         self.vertex_location = (settings.VERTEX_AI_LOCATION or "global").strip() or "global"
         self.model = model or (provider.model if provider else None) or settings.GEMINI_MODEL or "gemini-2.5-flash"
         is_personal = bool(explicit_key or personal_key or (provider and provider.source == "personal"))
@@ -181,7 +185,9 @@ class GeminiService:
             payload["generationConfig"]["responseMimeType"] = "application/json"
 
         should_raise = self.strict or raise_on_error
-        provider_kind = "vertex" if self.vertex_project else "studio"
+        use_vertex = bool(self.vertex_project)
+        studio_key = self.api_key
+        provider_kind = "vertex" if use_vertex else "studio"
         try:
             async with _get_gemini_semaphore():
                 resp = None
@@ -189,20 +195,22 @@ class GeminiService:
                 rate_retries = 0
                 max_rate_retries = 2
                 primary_model = (model_override or self.model or "gemini-2.5-flash").strip()
-                if self.vertex_project:
-                    raw_targets = [
-                        (self.vertex_location, primary_model),
-                        (self.vertex_location, self.model),
-                        ("global", "gemini-2.5-flash"),
-                        ("us-central1", "gemini-2.5-flash"),
-                        ("us-central1", "gemini-2.0-flash"),
-                    ]
-                else:
-                    raw_targets = [
-                        ("", m)
-                        for m in dict.fromkeys([primary_model, self.model, "gemini-2.5-flash", "gemini-2.0-flash"])
-                    ]
-                targets = list(dict.fromkeys(raw_targets))
+                def _build_targets(vertex_mode: bool):
+                    if vertex_mode:
+                        raw = [
+                            (self.vertex_location, primary_model),
+                            (self.vertex_location, self.model),
+                            ("global", "gemini-2.5-flash"),
+                            ("us-central1", "gemini-2.5-flash"),
+                            ("us-central1", "gemini-2.0-flash"),
+                        ]
+                    else:
+                        raw = [
+                            ("", m)
+                            for m in dict.fromkeys([primary_model, self.model, "gemini-2.5-flash", "gemini-2.0-flash"])
+                        ]
+                    return list(dict.fromkeys(raw))
+                targets = _build_targets(use_vertex)
                 fb_idx = 0
                 while True:
                     loc, mdl = targets[min(fb_idx, len(targets) - 1)]
@@ -215,7 +223,7 @@ class GeminiService:
                                 "thinkingConfig": {"thinkingBudget": 0},
                             },
                         }
-                    if self.vertex_project:
+                    if use_vertex:
                         host = (
                             "aiplatform.googleapis.com"
                             if loc == "global"
@@ -227,6 +235,15 @@ class GeminiService:
                         )
                         tok = await self._get_vertex_token(force_refresh=token_refreshed)
                         if not tok:
+                            if self.fallback_api_key:
+                                logger.warning("Vertex AI token unavailable; falling back to server GEMINI_API_KEY (AI Studio)")
+                                use_vertex = False
+                                studio_key = self.fallback_api_key
+                                provider_kind = "studio"
+                                targets = _build_targets(False)
+                                fb_idx = 0
+                                rate_retries = 0
+                                continue
                             if should_raise:
                                 raise LearningProviderError("Не вдалося отримати токен Vertex AI на сервері.")
                             return None
@@ -237,7 +254,7 @@ class GeminiService:
                         }
                     else:
                         url = f"{self.BASE_URL}/{mdl}:generateContent"
-                        headers = {"Content-Type": "application/json", "x-goog-api-key": self.api_key}
+                        headers = {"Content-Type": "application/json", "x-goog-api-key": studio_key}
 
                     try:
                         async with httpx.AsyncClient(timeout=timeout) as client:
@@ -256,9 +273,22 @@ class GeminiService:
                             continue
                         raise
 
-                    if self.vertex_project and resp.status_code == 401 and not token_refreshed:
+                    if use_vertex and resp.status_code == 401 and not token_refreshed:
                         _VERTEX_TOKEN_CACHE["token"] = None
                         token_refreshed = True
+                        continue
+
+                    if use_vertex and resp.status_code in (401, 403) and self.fallback_api_key:
+                        logger.warning(
+                            "Vertex AI returned HTTP %s; falling back to server GEMINI_API_KEY (AI Studio)",
+                            resp.status_code,
+                        )
+                        use_vertex = False
+                        studio_key = self.fallback_api_key
+                        provider_kind = "studio"
+                        targets = _build_targets(False)
+                        fb_idx = 0
+                        rate_retries = 0
                         continue
 
                     if resp.status_code == 404 and fb_idx + 1 < len(targets):

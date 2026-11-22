@@ -100,7 +100,9 @@ class GeminiService:
             self.api_key = ((provider.api_key if provider else None) or settings.GEMINI_API_KEY or "").strip()
             self.vertex_project = ""
         self.vertex_location = (settings.VERTEX_AI_LOCATION or "global").strip() or "global"
-        self.model = model or (provider.model if provider else None) or settings.GEMINI_MODEL or "gemini-2.0-flash"
+        self.model = model or (provider.model if provider else None) or settings.GEMINI_MODEL or "gemini-2.5-flash"
+        is_personal = bool(explicit_key or personal_key or (provider and provider.source == "personal"))
+        self.fast_model = self.model if is_personal else ((getattr(settings, "GEMINI_FAST_MODEL", None) or "").strip() or self.model)
         self.strict = bool(provider and provider.strict)
 
     @property
@@ -145,6 +147,8 @@ class GeminiService:
         extra_parts: Optional[List[Dict[str, Any]]] = None,
         parts: Optional[List[Dict[str, Any]]] = None,
         raise_on_error: bool = False,
+        model_override: Optional[str] = None,
+        disable_thinking: bool = False,
     ) -> Optional[str]:
         """Send prompt to Gemini API (Vertex AI or AI Studio) and return raw response text."""
         if not self.is_available:
@@ -184,8 +188,10 @@ class GeminiService:
                 token_refreshed = False
                 rate_retries = 0
                 max_rate_retries = 2
+                primary_model = (model_override or self.model or "gemini-2.5-flash").strip()
                 if self.vertex_project:
                     raw_targets = [
+                        (self.vertex_location, primary_model),
                         (self.vertex_location, self.model),
                         ("global", "gemini-2.5-flash"),
                         ("us-central1", "gemini-2.5-flash"),
@@ -194,12 +200,21 @@ class GeminiService:
                 else:
                     raw_targets = [
                         ("", m)
-                        for m in dict.fromkeys([self.model, "gemini-2.5-flash", "gemini-2.0-flash"])
+                        for m in dict.fromkeys([primary_model, self.model, "gemini-2.5-flash", "gemini-2.0-flash"])
                     ]
                 targets = list(dict.fromkeys(raw_targets))
                 fb_idx = 0
                 while True:
                     loc, mdl = targets[min(fb_idx, len(targets) - 1)]
+                    req_payload = payload
+                    if disable_thinking and ("gemini-2.5" in mdl or "gemini-3" in mdl):
+                        req_payload = {
+                            **payload,
+                            "generationConfig": {
+                                **payload["generationConfig"],
+                                "thinkingConfig": {"thinkingBudget": 0},
+                            },
+                        }
                     if self.vertex_project:
                         host = (
                             "aiplatform.googleapis.com"
@@ -226,7 +241,7 @@ class GeminiService:
 
                     try:
                         async with httpx.AsyncClient(timeout=timeout) as client:
-                            resp = await client.post(url, json=payload, headers=headers)
+                            resp = await client.post(url, json=req_payload, headers=headers)
                     except httpx.TimeoutException:
                         if fb_idx + 1 < len(targets):
                             fb_idx += 1
@@ -408,6 +423,8 @@ Course Data:
             system_instruction="You are an expert university curriculum architect. Output valid JSON array only.",
             json_mode=True,
             temperature=0.2,
+            model_override=self.fast_model,
+            disable_thinking=True,
         )
         if not res:
             return None
@@ -571,6 +588,8 @@ Return ONLY a JSON array:
             system_instruction="You are an exam designer creating conceptual subject-matter quizzes in Ukrainian. Never write questions about Moodle navigation or unrelated subjects. Return JSON only.",
             json_mode=True,
             temperature=0.3,
+            model_override=self.fast_model,
+            disable_thinking=True,
         )
         if not res:
             return None
@@ -630,6 +649,8 @@ Return ONLY a JSON array:
             system_instruction="You create subject-matter flashcards in Ukrainian strictly grounded in the given course and topic. Return JSON array of flashcards only.",
             json_mode=True,
             temperature=0.3,
+            model_override=self.fast_model,
+            disable_thinking=True,
         )
         if not res:
             return None
@@ -676,6 +697,8 @@ Rules:
             prompt,
             system_instruction="Output valid Mermaid.js diagram code only without markdown formatting.",
             temperature=0.2,
+            model_override=self.fast_model,
+            disable_thinking=True,
         )
         if not res:
             return None

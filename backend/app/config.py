@@ -27,7 +27,8 @@ class Settings(BaseSettings):
 
     # Gemini AI Settings
     GEMINI_API_KEY: Optional[str] = None
-    GEMINI_MODEL: str = "gemini-2.0-flash"
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_FAST_MODEL: str = "gemini-2.5-flash-lite"
     VERTEX_AI_PROJECT: Optional[str] = None
     VERTEX_AI_LOCATION: str = "global"
 

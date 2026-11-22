@@ -72,7 +72,7 @@ class LearningSettingsStore:
                 raise LearningProviderError("Не вдалося прочитати ключ. Підключи Gemini повторно.") from None
         settings = get_settings()
         if (settings.VERTEX_AI_PROJECT or "").strip():
-            return LearningProvider("", settings.GEMINI_MODEL or "gemini-3-flash-preview", "vertex", strict=True)
+            return LearningProvider("", settings.GEMINI_MODEL or "gemini-2.5-flash", "vertex", strict=True)
         if settings.GEMINI_API_KEY:
             return LearningProvider(settings.GEMINI_API_KEY, settings.GEMINI_MODEL, "server")
         return None

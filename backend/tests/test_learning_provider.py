@@ -334,6 +334,30 @@ async def test_timeout_on_primary_model_falls_back_to_gemini_25_flash(monkeypatc
     assert any("gemini-2.5-flash" in u for u in seen_urls)
 
 
+@pytest.mark.asyncio
+async def test_fast_model_routing_and_zero_thinking_budget_for_flashcards(monkeypatch):
+    seen = []
+
+    def handle(request):
+        body = json.loads(request.content.decode("utf-8"))
+        seen.append((str(request.url), body.get("generationConfig", {})))
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": '[{"front": "Q", "back": "A", "tag": "T"}]'}]}}]},
+        )
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(handle), **kwargs))
+    svc = GeminiService(model="gemini-2.5-flash")
+    svc.api_key = "server-key-test"
+    svc.vertex_project = ""
+    svc.fast_model = "gemini-2.5-flash-lite"
+    cards = await svc.generate_flashcards("Алгоритми", ["Складність O(n log n)"])
+    assert cards and cards[0]["front"] == "Q"
+    assert "gemini-2.5-flash-lite" in seen[0][0]
+    assert seen[0][1].get("thinkingConfig") == {"thinkingBudget": 0}
+
+
 def test_prepare_topic_requires_key_and_owner(context):
     client, store = context
     bundle = seed(client)

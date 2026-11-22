@@ -2874,7 +2874,17 @@ class WorkspaceStore:
                     "UPDATE workspace_courses SET exam_mix_stale = 1 WHERE owner_id = ? AND course_id = ?",
                     (owner_id, mix.course_id),
                 )
-            return mix
+        try:
+            from app.services.gdrive_mirror import get_gdrive_mirror
+            get_gdrive_mirror(self.db_path).enqueue_topic_pack(
+                owner_id=owner_id,
+                course_id=int(mix.course_id),
+                topic_index=int(mix.topic_index),
+                mix_dict=mix.model_dump(mode="json"),
+            )
+        except Exception:
+            pass
+        return mix
 
     @with_learning_provider
     async def acknowledge_mix_update(self, mix_id: str, owner_id: str) -> Optional[TopicMix]:
@@ -3276,6 +3286,16 @@ class WorkspaceStore:
                     _utc_iso(),
                 ),
             )
+        try:
+            from app.services.gdrive_mirror import get_gdrive_mirror
+            get_gdrive_mirror(self.db_path).enqueue_topic_pack(
+                owner_id=owner_id,
+                course_id=int(mix.course_id),
+                topic_index=int(mix.topic_index),
+                mix_dict=mix.model_dump(mode="json"),
+            )
+        except Exception:
+            pass
 
     def _mark_mix_update_available(
         self,
@@ -3331,6 +3351,15 @@ class WorkspaceStore:
                     _utc_iso(),
                 ),
             )
+        try:
+            from app.services.gdrive_mirror import get_gdrive_mirror
+            get_gdrive_mirror(self.db_path).enqueue_exam_pack(
+                owner_id=owner_id,
+                course_id=int(exam_mix.course_id),
+                exam_dict=exam_mix.model_dump(mode="json"),
+            )
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # Platform Users (Google OAuth + Moodle Cookie Pairing Metadata)

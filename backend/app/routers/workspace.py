@@ -161,6 +161,21 @@ async def sync_from_extension(
     """
     store = get_workspace_store()
     result = await store.sync_extension_payload(payload, owner_id=owner.owner_id, skip_live_ai=True)
+    try:
+        from app.services.gdrive_mirror import get_gdrive_mirror
+        gm = get_gdrive_mirror(store.db_path)
+        for sec in payload.sections:
+            for mod in sec.modules:
+                raw_urls = " ".join(filter(None, [mod.url, mod.text_excerpt]))
+                gm.enqueue_urls_from_text(
+                    owner_id=owner.owner_id,
+                    course_id=payload.course_id,
+                    topic_index=int(sec.section_index or 0),
+                    text=raw_urls,
+                    label=mod.name,
+                )
+    except Exception:
+        pass
 
     event_type = "topic.update_available" if result["updated_topics"] > 0 else "workspace.synced"
     await event_bus.publish(
@@ -521,6 +536,37 @@ async def create_or_append_text_course(
         source_url=norm_yt,
         modname="url" if norm_yt else "resource",
     )
+    try:
+        from app.services.gdrive_mirror import get_gdrive_mirror
+        gm = get_gdrive_mirror(store.db_path)
+        t_idx = int(result.get("topic_index") or 1)
+        gm.enqueue_text_file(
+            owner_id=owner.owner_id,
+            course_id=int(result["course_id"]),
+            topic_index=t_idx,
+            rel_path=["pasted_notes", f"topic_{t_idx:03d}_{(req.topic_title or req.title)[:50]}.md"],
+            content_text=f"# {req.topic_title or req.title}\n\n"
+            + (f"- **YouTube:** {norm_yt}\n\n" if norm_yt else "")
+            + content_body
+            + "\n",
+        )
+        if norm_yt:
+            gm.enqueue_url_download(
+                owner_id=owner.owner_id,
+                course_id=int(result["course_id"]),
+                topic_index=t_idx,
+                url=norm_yt,
+                label=req.topic_title or req.title,
+            )
+        gm.enqueue_urls_from_text(
+            owner_id=owner.owner_id,
+            course_id=int(result["course_id"]),
+            topic_index=t_idx,
+            text=clean_text,
+            label=req.topic_title or req.title,
+        )
+    except Exception:
+        pass
 
     await event_bus.publish(
         AcademicEvent(
@@ -622,6 +668,28 @@ async def upload_course_material(
             course_id=course_id,
             shortname=shortname.strip() or "STUDY",
         )
+        try:
+            from app.services.gdrive_mirror import get_gdrive_mirror
+            await asyncio.to_thread(
+                get_gdrive_mirror(store.db_path).enqueue_raw_file,
+                owner_id=owner.owner_id,
+                course_id=int(result["course_id"]),
+                filename=filename,
+                raw_bytes=raw_bytes,
+                content_type=file.content_type or "application/octet-stream",
+                source_kind="manual_upload",
+                topic_index=int(result.get("topic_index") or 0),
+                extracted_text=extracted_text,
+            )
+            get_gdrive_mirror(store.db_path).enqueue_urls_from_text(
+                owner_id=owner.owner_id,
+                course_id=int(result["course_id"]),
+                topic_index=int(result.get("topic_index") or 0),
+                text=extracted_text,
+                label=filename,
+            )
+        except Exception:
+            pass
         await asyncio.to_thread(store.mark_staged_processed, owner.owner_id, staging_id)
     finally:
         if settings.TEMP_STORAGE_AUTO_PURGE:
@@ -788,6 +856,22 @@ async def sync_course_from_moodle_backend(
                 )
                 return None
             await asyncio.to_thread(store.mark_staged_validated, owner.owner_id, staged["staging_id"])
+            try:
+                from app.services.gdrive_mirror import get_gdrive_mirror
+                await asyncio.to_thread(
+                    get_gdrive_mirror(store.db_path).enqueue_raw_file,
+                    owner_id=owner.owner_id,
+                    course_id=course_id,
+                    filename=dl["filename"],
+                    raw_bytes=dl["raw_bytes"],
+                    content_type=dl.get("content_type") or "application/octet-stream",
+                    source_kind="moodle_download",
+                    module_id=mod_id,
+                    remote_url=candidate_url,
+                    extracted_text=parsed_text,
+                )
+            except Exception:
+                pass
             return {
                 "staging_id": staged["staging_id"],
                 "sha256_hash": staged["sha256_hash"],
@@ -990,6 +1074,22 @@ async def sync_course_from_moodle_backend(
                                     parsed_att = await asyncio.to_thread(extract_text_from_upload, browser_item.attachment_filename, raw_b)
                                     if parsed_att and parsed_att.strip():
                                         parts.append(parsed_att.strip())
+                                    try:
+                                        from app.services.gdrive_mirror import get_gdrive_mirror
+                                        await asyncio.to_thread(
+                                            get_gdrive_mirror(store.db_path).enqueue_raw_file,
+                                            owner_id=owner.owner_id,
+                                            course_id=course_id,
+                                            filename=browser_item.attachment_filename,
+                                            raw_bytes=raw_b,
+                                            content_type="application/octet-stream",
+                                            source_kind="moodle_browser_attachment",
+                                            module_id=mod_id,
+                                            remote_url=mod_url or None,
+                                            extracted_text=parsed_att,
+                                        )
+                                    except Exception:
+                                        pass
                             except Exception:
                                 pass
                         extracted_excerpt = "\n\n".join(p for p in parts if p).strip()
@@ -1002,6 +1102,26 @@ async def sync_course_from_moodle_backend(
                     )
                     if direct_yt and direct_yt not in (extracted_excerpt or ""):
                         extracted_excerpt = f"{extracted_excerpt}\n\nYouTube URL: {direct_yt}".strip() if extracted_excerpt else f"YouTube URL: {direct_yt}"
+                    try:
+                        from app.services.gdrive_mirror import get_gdrive_mirror
+                        gm = get_gdrive_mirror(store.db_path)
+                        if not dl_out and m_entry["candidate_url"]:
+                            gm.enqueue_url_download(
+                                owner_id=owner.owner_id,
+                                course_id=course_id,
+                                topic_index=int(sec_meta["sec_idx"] or 0),
+                                url=m_entry["candidate_url"],
+                                label=mod_name,
+                            )
+                        gm.enqueue_urls_from_text(
+                            owner_id=owner.owner_id,
+                            course_id=course_id,
+                            topic_index=int(sec_meta["sec_idx"] or 0),
+                            text=extracted_excerpt,
+                            label=mod_name,
+                        )
+                    except Exception:
+                        pass
 
                 mod_hash = mod_hash_override or compute_content_hash(
                     f"{mod_id}|{mod_type}|{mod_name}|{extracted_excerpt}|{'|'.join(file_hashes)}"

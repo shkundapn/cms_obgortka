@@ -7,8 +7,8 @@
   <title>Адмін-панель — Hustle</title>
   <link rel="icon" type="image/svg+xml" href="brand-favicon.svg?v=df13b21e">
   <link rel="stylesheet" href="brand.css">
-  <link rel="stylesheet" href="admin.css?v=20261122e">
-  <script src="admin.js?v=20261122e" defer></script>
+  <link rel="stylesheet" href="admin.css?v=20261123a">
+  <script src="admin.js?v=20261123a" defer></script>
 </head>
 <body>
   <div class="admin-shell">
@@ -51,6 +51,31 @@
           </div>
           <dl class="kv-list" id="ai-kv"></dl>
         </article>
+      </section>
+
+      <section class="panel-card" style="margin-bottom: 1.5rem;" id="drive-panel">
+        <div class="panel-header">
+          <h2>Google Drive дзеркало (серверний архів)</h2>
+          <div class="toolbar">
+            <a class="btn btn-primary" id="drive-oauth-btn" href="/api/admin/drive/oauth-start">Підключити Google Drive</a>
+            <button type="button" class="btn" id="drive-backfill-btn">Запустити бекфіл</button>
+            <button type="button" class="btn" id="drive-retry-btn">Повторити помилки</button>
+          </div>
+        </div>
+        <dl class="kv-list" id="drive-kv"></dl>
+        <div class="action-feedback" id="drive-feedback" hidden></div>
+        <details style="margin-top: 0.9rem;">
+          <summary style="cursor: pointer; font-weight: 600; font-size: 0.88rem; color: var(--muted);">Налаштувати вручну (Desktop OAuth / Refresh Token / Folder ID)</summary>
+          <form id="drive-config-form" style="margin-top: 0.75rem; display: grid; gap: 0.55rem; max-width: 40rem;">
+            <input type="text" class="search-input" id="drive-root-input" placeholder="Root Folder ID (1Kg8pdMRPyZJlhVPSgIogOx4-AxDXPZGF)" autocomplete="off">
+            <input type="text" class="search-input" id="drive-cid-input" placeholder="GDRIVE_CLIENT_ID (залиш порожнім, якщо вже задано)" autocomplete="off">
+            <input type="password" class="search-input" id="drive-csec-input" placeholder="GDRIVE_CLIENT_SECRET (залиш порожнім, щоб зберегти поточний)" autocomplete="off">
+            <input type="password" class="search-input" id="drive-rtok-input" placeholder="GDRIVE_REFRESH_TOKEN (опційно, від auth_gdrive.py)" autocomplete="off">
+            <div class="toolbar">
+              <button type="submit" class="btn btn-primary btn-sm">Зберегти й перевірити</button>
+            </div>
+          </form>
+        </details>
       </section>
 
       <section class="inst-filter-bar" aria-label="Фільтр за закладом">

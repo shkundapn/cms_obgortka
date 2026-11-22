@@ -8,17 +8,26 @@ import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import JSONResponse, RedirectResponse
+import httpx
+from pydantic import BaseModel
+import secrets
+from urllib.parse import urlencode
 
 from app.config import get_settings, Settings
+from app.core.exceptions import UnauthorizedError
 from app.core.security import (
     AdminIdentity,
+    create_session_jwt,
+    decode_session_jwt,
     extract_admin_identity,
     is_identity_admin,
     parse_admin_csv,
 )
 from app.routers.system import check_moodle_health
 from app.services.academic_cache import get_academic_cache
+from app.services.gdrive_mirror import DRIVE_API_FILES, DRIVE_SCOPE, get_gdrive_mirror
 from app.services.workspace_store import get_workspace_store
 
 router = APIRouter(prefix="/api/admin", tags=["Admin"])
@@ -621,3 +630,201 @@ async def admin_clear_cache(admin: AdminIdentity = Depends(require_admin)) -> Di
     if hasattr(cache, "clear_all"):
         cache.clear_all()
     return {"status": "ok"}
+
+
+class DriveConfigUpdateRequest(BaseModel):
+    root_folder_id: Optional[str] = None
+    client_id: Optional[str] = None
+    client_secret: Optional[str] = None
+    refresh_token: Optional[str] = None
+    verify: bool = True
+
+
+@router.get("/drive/status")
+async def admin_drive_status(admin: AdminIdentity = Depends(require_admin)) -> Dict[str, Any]:
+    store = get_workspace_store()
+    return get_gdrive_mirror(store.db_path).get_status()
+
+
+@router.post("/drive/config")
+async def admin_drive_save_config(
+    req: DriveConfigUpdateRequest,
+    admin: AdminIdentity = Depends(require_admin),
+) -> Dict[str, Any]:
+    store = get_workspace_store()
+    mirror = get_gdrive_mirror(store.db_path)
+    mirror.save_runtime_auth(
+        root_folder_id=req.root_folder_id,
+        client_id=req.client_id,
+        client_secret=req.client_secret,
+        refresh_token=req.refresh_token,
+    )
+    cfg = mirror.get_runtime_config()
+    folder_name = None
+    if req.verify and cfg.is_ready:
+        async with httpx.AsyncClient(timeout=20.0) as http:
+            token = await mirror._get_access_token(http, cfg)
+            meta_res = await http.get(
+                f"{DRIVE_API_FILES}/{cfg.root_folder_id}",
+                params={"fields": "id,name", "supportsAllDrives": "true"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if meta_res.status_code != 200:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Помилка доступу до папки Google Drive ({meta_res.status_code}): {meta_res.text[:200]}",
+                )
+            folder_name = meta_res.json().get("name")
+    return {"status": "ok", "folder_name": folder_name, "drive": mirror.get_status()}
+
+
+@router.get("/drive/oauth-start")
+async def admin_drive_oauth_start(
+    redirect: bool = Query(default=True),
+    admin: AdminIdentity = Depends(require_admin),
+):
+    settings = get_settings()
+    store = get_workspace_store()
+    mirror = get_gdrive_mirror(store.db_path)
+    cfg = mirror.get_runtime_config()
+    if not cfg.client_id or not cfg.client_secret:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Спочатку задай GDRIVE_CLIENT_ID / GDRIVE_CLIENT_SECRET (або GOOGLE_CLIENT_ID).",
+        )
+
+    nonce = secrets.token_urlsafe(24)
+    state_jwt = create_session_jwt(
+        {
+            "token_type": "admin_drive_oauth",
+            "oauth_state": nonce,
+            "owner_id": admin.owner_id,
+        },
+        settings,
+    )
+    callback_uri = f"{settings.HUSTLE_PUBLIC_ORIGIN.rstrip('/')}/api/admin/drive/callback"
+    params = urlencode(
+        {
+            "client_id": cfg.client_id,
+            "redirect_uri": callback_uri,
+            "response_type": "code",
+            "scope": f"{DRIVE_SCOPE} openid email",
+            "state": nonce,
+            "access_type": "offline",
+            "prompt": "consent",
+        }
+    )
+    auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?{params}"
+
+    if not redirect:
+        res_obj: JSONResponse | RedirectResponse = JSONResponse({"auth_url": auth_url, "callback_url": callback_uri})
+    else:
+        res_obj = RedirectResponse(url=auth_url, status_code=status.HTTP_302_FOUND)
+
+    res_obj.set_cookie(
+        key="admin_drive_oauth_state",
+        value=state_jwt,
+        max_age=600,
+        httponly=True,
+        secure=settings.COOKIE_SECURE,
+        samesite="lax",
+        path="/",
+    )
+    return res_obj
+
+
+@router.get("/drive/callback")
+async def admin_drive_oauth_callback(
+    request: Request,
+    code: str = Query(...),
+    state: str = Query(...),
+    admin: AdminIdentity = Depends(require_admin),
+):
+    settings = get_settings()
+    state_cookie = request.cookies.get("admin_drive_oauth_state", "")
+    try:
+        decoded = decode_session_jwt(state_cookie, settings)
+    except UnauthorizedError:
+        raise HTTPException(status_code=400, detail="Missing or expired admin Drive OAuth state cookie.")
+
+    expected_state = decoded.get("oauth_state")
+    if (
+        decoded.get("token_type") != "admin_drive_oauth"
+        or decoded.get("owner_id") != admin.owner_id
+        or not isinstance(expected_state, str)
+        or not expected_state
+        or not secrets.compare_digest(expected_state, state)
+    ):
+        raise HTTPException(status_code=400, detail="Invalid admin Drive OAuth state.")
+
+    store = get_workspace_store()
+    mirror = get_gdrive_mirror(store.db_path)
+    cfg = mirror.get_runtime_config()
+    callback_uri = f"{settings.HUSTLE_PUBLIC_ORIGIN.rstrip('/')}/api/admin/drive/callback"
+
+    async with httpx.AsyncClient(timeout=20.0) as http:
+        tok_res = await http.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "code": code,
+                "client_id": cfg.client_id,
+                "client_secret": cfg.client_secret,
+                "redirect_uri": callback_uri,
+                "grant_type": "authorization_code",
+            },
+        )
+        if tok_res.status_code != 200:
+            raise HTTPException(status_code=401, detail=f"Google Drive token exchange failed: {tok_res.text[:250]}")
+        tok_json = tok_res.json()
+        access_token = str(tok_json.get("access_token") or "")
+        refresh_token = str(tok_json.get("refresh_token") or "") or cfg.refresh_token
+        if not access_token or not refresh_token:
+            raise HTTPException(
+                status_code=400,
+                detail="Google did not return a refresh_token. Revoke previous app grant and try again.",
+            )
+
+        info_res = await http.get(
+            "https://openidconnect.googleapis.com/v1/userinfo",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
+        email = str((info_res.json() if info_res.status_code == 200 else {}).get("email") or "").strip()
+
+        if cfg.root_folder_id:
+            chk = await http.get(
+                f"{DRIVE_API_FILES}/{cfg.root_folder_id}",
+                params={"fields": "id,name", "supportsAllDrives": "true"},
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            if chk.status_code != 200:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Обраний акаунт ({email or 'Google'}) не має доступу до папки {cfg.root_folder_id} ({chk.status_code}).",
+                )
+
+    mirror.save_runtime_auth(
+        client_id=cfg.client_id,
+        client_secret=cfg.client_secret,
+        refresh_token=refresh_token,
+        root_folder_id=cfg.root_folder_id,
+        connected_email=email,
+    )
+    redir = RedirectResponse(url="/hustle/admin.html?drive=connected", status_code=status.HTTP_302_FOUND)
+    redir.delete_cookie("admin_drive_oauth_state", path="/")
+    return redir
+
+
+@router.post("/drive/backfill")
+async def admin_drive_backfill(admin: AdminIdentity = Depends(require_admin)) -> Dict[str, Any]:
+    store = get_workspace_store()
+    mirror = get_gdrive_mirror(store.db_path)
+    counts = mirror.enqueue_backfill_all()
+    return {"status": "ok", "queued": counts, "drive": mirror.get_status()}
+
+
+@router.post("/drive/retry-failed")
+async def admin_drive_retry_failed(admin: AdminIdentity = Depends(require_admin)) -> Dict[str, Any]:
+    store = get_workspace_store()
+    mirror = get_gdrive_mirror(store.db_path)
+    retried = mirror.retry_failed()
+    return {"status": "ok", "retried": retried, "drive": mirror.get_status()}

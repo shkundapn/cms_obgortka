@@ -31,9 +31,13 @@ async def lifespan(app: FastAPI):
     print(f"[*] Service: {settings.MOODLE_SERVICE_SHORTNAME}")
     print(f"[*] Mock Mode: {settings.MOODLE_MOCK_MODE}")
     print("=" * 60)
+    from app.services.gdrive_mirror import get_gdrive_mirror
+    gdrive = get_gdrive_mirror()
+    gdrive.start_worker()
     try:
         yield
     finally:
+        await gdrive.stop_worker()
         get_build_queue().cancel_all()
 
 

@@ -381,6 +381,25 @@ async def generate_oral_question(
         if node_id:
             conn.execute("INSERT INTO oral_defense_nodes VALUES (?, ?)", (question_id, node_id))
 
+    try:
+        from app.services.gdrive_mirror import get_gdrive_mirror
+        get_gdrive_mirror(store.db_path).enqueue_oral_session(
+            owner_id=owner_id,
+            course_id=int(course_id),
+            topic_index=int(topic_index),
+            question_id=question_id,
+            session_payload={
+                "question_id": question_id,
+                "topic_index": topic_index,
+                "topic_title": ctx["topic_title"],
+                "question_text": question_text,
+                "lecture_context": ctx["lecture_context"],
+                "created_at": created_at,
+            },
+        )
+    except Exception:
+        pass
+
     return {
         "question_id": question_id,
         "topic_index": topic_index,
@@ -558,6 +577,21 @@ async def evaluate_oral_answer(
                 _utc_iso(),
             ),
         )
+
+    try:
+        from app.services.gdrive_mirror import get_gdrive_mirror
+        get_gdrive_mirror(store.db_path).enqueue_oral_session(
+            owner_id=owner_id,
+            course_id=int(course_id),
+            topic_index=int(row["topic_index"]),
+            question_id=question_id,
+            session_payload={
+                **result,
+                "lecture_context": row["lecture_context"],
+            },
+        )
+    except Exception:
+        pass
 
     return result
 

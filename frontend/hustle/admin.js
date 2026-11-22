@@ -27,6 +27,15 @@
   const chunksMeta = document.getElementById("chunks-meta");
   const chunksBody = document.getElementById("chunks-body");
   const chunksClose = document.getElementById("chunks-close");
+  const driveKvEl = document.getElementById("drive-kv");
+  const driveFeedbackEl = document.getElementById("drive-feedback");
+  const driveBackfillBtn = document.getElementById("drive-backfill-btn");
+  const driveRetryBtn = document.getElementById("drive-retry-btn");
+  const driveConfigForm = document.getElementById("drive-config-form");
+  const driveRootInput = document.getElementById("drive-root-input");
+  const driveCidInput = document.getElementById("drive-cid-input");
+  const driveCsecInput = document.getElementById("drive-csec-input");
+  const driveRtokInput = document.getElementById("drive-rtok-input");
 
   let state = {
     selectedInst: "ALL",
@@ -467,12 +476,39 @@
       : "<p>Витягнутого тексту не знайдено.</p>";
   }
 
+  function renderDriveStatus(drv) {
+    if (!driveKvEl || !drv) return;
+    const q = drv.queue || {};
+    const m = drv.mirrored || {};
+    const statusPill = drv.connected
+      ? `<span class="status-pill status-ok">Підключено${drv.connected_email ? ` (${escapeHtml(drv.connected_email)})` : ""}</span>`
+      : '<span class="status-pill status-warn">Потрібна авторизація</span>';
+    const folderHtml = drv.root_folder_id
+      ? `<a class="mono" href="${escapeHtml(drv.root_folder_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(drv.root_folder_id)}</a>`
+      : "—";
+    const errHtml = (drv.recent_errors && drv.recent_errors.length)
+      ? `<span class="status-pill status-err">${escapeHtml(drv.recent_errors[0].last_error)}</span>`
+      : "—";
+    driveKvEl.innerHTML = `
+      <dt>Стан</dt><dd>${statusPill} ${drv.worker_running ? '<span class="status-pill status-ok">Worker OK</span>' : ""}</dd>
+      <dt>Цільова папка Drive</dt><dd>${folderHtml}</dd>
+      <dt>Черга синхронізації</dt><dd>Очікує: <strong>${escapeHtml(q.pending ?? 0)}</strong> · В обробці: <strong>${escapeHtml(q.processing ?? 0)}</strong> · Готово: <strong>${escapeHtml(q.done ?? 0)}</strong> · Помилки: <strong>${escapeHtml(q.failed ?? 0)}</strong></dd>
+      <dt>Дедупліковані файли</dt><dd>${escapeHtml(m.deduped_raw_files ?? 0)} (${escapeHtml(formatBytes(m.deduped_raw_bytes))}) · Студентські файли: ${escapeHtml(m.student_files ?? 0)} (${escapeHtml(formatBytes(m.student_bytes))})</dd>
+      <dt>OAuth Callback URI</dt><dd class="mono">${escapeHtml(drv.oauth_callback_url || "—")}</dd>
+      <dt>Остання помилка</dt><dd>${errHtml}</dd>
+    `;
+    if (driveRootInput && !driveRootInput.value && drv.root_folder_id) {
+      driveRootInput.value = drv.root_folder_id;
+    }
+  }
+
   async function loadAll() {
-    const [ov, us, ma, co] = await Promise.all([
+    const [ov, us, ma, co, dr] = await Promise.all([
       apiJson("/api/admin/overview"),
       apiJson("/api/admin/users?limit=500"),
       apiJson("/api/admin/materials?limit=1500"),
       apiJson("/api/admin/courses?limit=500"),
+      apiJson("/api/admin/drive/status"),
     ]);
 
     if (ov.status === 401) {
@@ -500,6 +536,7 @@
     state.materials = (ma.ok && ma.data && ma.data.materials) || [];
     state.courses = (co.ok && co.data && co.data.courses) || [];
     renderOverview(ov.data);
+    if (dr.ok && dr.data) renderDriveStatus(dr.data);
     renderAllLists();
   }
 
@@ -561,6 +598,63 @@
       ? "In-memory кеш курсів і оцінок очищено."
       : "Помилка очищення кешу.";
   });
+
+  if (driveBackfillBtn) {
+    driveBackfillBtn.addEventListener("click", async () => {
+      driveBackfillBtn.disabled = true;
+      driveFeedbackEl.hidden = false;
+      driveFeedbackEl.textContent = "Додаю наявні матеріали до черги Drive...";
+      const res = await apiJson("/api/admin/drive/backfill", { method: "POST" });
+      driveBackfillBtn.disabled = false;
+      if (res.ok && res.data) {
+        const q = res.data.queued || {};
+        driveFeedbackEl.textContent = `Додано в чергу — тем: ${q.topic_mixes ?? 0}, іспит: ${q.exam_mixes ?? 0}, чанків: ${q.chunks ?? 0}, підручників: ${q.textbooks ?? 0}, URL: ${q.urls ?? 0}.`;
+        if (res.data.drive) renderDriveStatus(res.data.drive);
+      } else {
+        driveFeedbackEl.textContent = "Не вдалося запустити бекфіл.";
+      }
+    });
+  }
+
+  if (driveRetryBtn) {
+    driveRetryBtn.addEventListener("click", async () => {
+      driveRetryBtn.disabled = true;
+      const res = await apiJson("/api/admin/drive/retry-failed", { method: "POST" });
+      driveRetryBtn.disabled = false;
+      driveFeedbackEl.hidden = false;
+      driveFeedbackEl.textContent = res.ok && res.data
+        ? `Повторно поставлено в чергу: ${res.data.retried ?? 0}`
+        : "Помилка при повторі.";
+      if (res.ok && res.data && res.data.drive) renderDriveStatus(res.data.drive);
+    });
+  }
+
+  if (driveConfigForm) {
+    driveConfigForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      driveFeedbackEl.hidden = false;
+      driveFeedbackEl.textContent = "Перевіряю доступ до Google Drive...";
+      const payload = { verify: true };
+      if (driveRootInput.value.trim()) payload.root_folder_id = driveRootInput.value.trim();
+      if (driveCidInput.value.trim()) payload.client_id = driveCidInput.value.trim();
+      if (driveCsecInput.value.trim()) payload.client_secret = driveCsecInput.value.trim();
+      if (driveRtokInput.value.trim()) payload.refresh_token = driveRtokInput.value.trim();
+      const res = await apiJson("/api/admin/drive/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      driveCsecInput.value = "";
+      driveRtokInput.value = "";
+      if (res.ok && res.data) {
+        driveFeedbackEl.textContent = `Збережено${res.data.folder_name ? ` — папка «${res.data.folder_name}» доступна` : ""}.`;
+        if (res.data.drive) renderDriveStatus(res.data.drive);
+      } else {
+        const msg = (res.data && res.data.detail) || "Помилка перевірки налаштувань Drive.";
+        driveFeedbackEl.textContent = String(msg);
+      }
+    });
+  }
 
   loadAll();
 })();

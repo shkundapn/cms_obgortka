@@ -55,6 +55,15 @@ class Settings(BaseSettings):
     S3_PREFIX: str = "staging"
     ADMIN_EMAILS: str = ""
     ADMIN_OWNER_IDS: str = ""
+
+    # Server-Side Google Drive Mirror & Download Queue
+    GDRIVE_SYNC_ENABLED: bool = True
+    GDRIVE_ROOT_FOLDER_ID: str = "1Kg8pdMRPyZJlhVPSgIogOx4-AxDXPZGF"
+    GDRIVE_CLIENT_ID: str = ""
+    GDRIVE_CLIENT_SECRET: str = ""
+    GDRIVE_REFRESH_TOKEN: str = ""
+    GDRIVE_MAX_LINK_BYTES: int = 25 * 1024 * 1024
+    GDRIVE_WORKER_CONCURRENCY: int = 2
     CORS_ALLOW_ORIGIN_REGEX: str = (
         r"^https?://(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$"
         r"|^(chrome|edge|moz)-extension://.*$"

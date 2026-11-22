@@ -359,11 +359,11 @@ async def list_admin_users(
 
 @router.get("/courses")
 async def list_admin_courses(
-    limit: int = 100,
+    limit: int = 200,
     admin: AdminIdentity = Depends(require_admin),
 ) -> Dict[str, Any]:
     store = get_workspace_store()
-    bounded_limit = max(1, min(limit, 500))
+    bounded_limit = max(1, min(limit, 1000))
     with sqlite3.connect(store.db_path) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute(
@@ -408,12 +408,12 @@ async def list_admin_courses(
 
 @router.get("/materials")
 async def list_admin_materials(
-    limit: int = 100,
+    limit: int = 300,
     q: str = "",
     admin: AdminIdentity = Depends(require_admin),
 ) -> Dict[str, Any]:
     store = get_workspace_store()
-    bounded_limit = max(1, min(limit, 500))
+    bounded_limit = max(1, min(limit, 1000))
     needle = f"%{q.strip().lower()}%"
 
     with sqlite3.connect(store.db_path) as conn:

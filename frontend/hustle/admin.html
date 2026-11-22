@@ -7,8 +7,8 @@
   <title>Адмін-панель — Hustle</title>
   <link rel="icon" type="image/svg+xml" href="brand-favicon.svg?v=df13b21e">
   <link rel="stylesheet" href="brand.css">
-  <link rel="stylesheet" href="admin.css?v=20261122b">
-  <script src="admin.js?v=20261122b" defer></script>
+  <link rel="stylesheet" href="admin.css?v=20261122c">
+  <script src="admin.js?v=20261122c" defer></script>
 </head>
 <body>
   <div class="admin-shell">
@@ -47,16 +47,20 @@
 
         <article class="panel-card">
           <div class="panel-header">
-            <h2>ШІ-провайдер і заклади</h2>
+            <h2>ШІ-провайдер</h2>
           </div>
           <dl class="kv-list" id="ai-kv"></dl>
-          <div class="inst-pills" id="institutions-list"></div>
         </article>
+      </section>
+
+      <section class="inst-filter-bar" aria-label="Фільтр за закладом">
+        <span class="inst-filter-label">Заклад:</span>
+        <div class="inst-tabs" id="institutions-list"></div>
       </section>
 
       <section class="panel-card" style="margin-bottom: 1.5rem;">
         <div class="panel-header">
-          <h2>Усі користувачі (Google, Moodle, гості)</h2>
+          <h2>Користувачі <span class="count-chip" id="users-count-chip">0</span></h2>
           <div class="toolbar">
             <input type="search" class="search-input" id="user-search" placeholder="Пошук за email, ім’ям, закладом, Moodle..." aria-label="Пошук користувачів">
           </div>
@@ -80,31 +84,18 @@
 
       <section class="panel-card" style="margin-bottom: 1.5rem;">
         <div class="panel-header">
-          <h2>Завантажені матеріали</h2>
+          <h2>Матеріали по курсах <span class="count-chip" id="materials-count-chip">0</span></h2>
           <div class="toolbar">
-            <input type="search" class="search-input" id="material-search" placeholder="Пошук за файлом, курсом, закладом..." aria-label="Пошук матеріалів">
+            <input type="search" class="search-input" id="material-search" placeholder="Пошук за файлом, курсом, користувачем..." aria-label="Пошук матеріалів">
+            <button type="button" class="btn btn-sm" id="toggle-all-courses-btn">Розгорнути всі</button>
           </div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Файл</th>
-                <th>Курс і заклад</th>
-                <th>Хто завантажив</th>
-                <th>Розмір / Стан</th>
-                <th>Витягнутий текст</th>
-                <th>Дата</th>
-              </tr>
-            </thead>
-            <tbody id="materials-tbody"></tbody>
-          </table>
-        </div>
+        <div id="materials-groups" class="course-groups"></div>
       </section>
 
       <section class="panel-card">
         <div class="panel-header">
-          <h2>Останні курси</h2>
+          <h2>Курси <span class="count-chip" id="courses-count-chip">0</span></h2>
         </div>
         <div class="table-wrap">
           <table>

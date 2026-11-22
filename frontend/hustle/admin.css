@@ -282,25 +282,118 @@ th {
   .panel-grid { grid-template-columns: 1fr; }
 }
 
-.inst-pills {
+.inst-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  margin-bottom: 1.25rem;
+  padding: 0.75rem 1rem;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 0.85rem;
+}
+
+.inst-filter-label {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.inst-tabs {
   display: flex;
   flex-wrap: wrap;
   gap: 0.45rem;
-  margin-top: 0.9rem;
-  padding-top: 0.85rem;
-  border-top: 1px solid #eee6e2;
 }
 
-.inst-pill {
+.inst-tab {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  padding: 0.25rem 0.6rem;
+  padding: 0.32rem 0.75rem;
   border-radius: 999px;
   background: var(--paper);
   border: 1px solid var(--border);
-  font-size: 0.8rem;
+  color: var(--ink);
+  font-size: 0.82rem;
   font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.inst-tab:hover {
+  background: #f3ece0;
+}
+
+.inst-tab.active {
+  background: var(--plum);
+  border-color: var(--plum);
+  color: #fff;
+}
+
+.count-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.5rem;
+  margin-left: 0.35rem;
+  border-radius: 999px;
+  background: var(--plum-soft);
+  color: var(--plum);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.course-groups {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.course-group {
+  border: 1px solid var(--border);
+  border-radius: 0.7rem;
+  background: var(--paper);
+  overflow: hidden;
+}
+
+.course-group[open] {
+  background: var(--card);
+}
+
+.course-group-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.75rem 1rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.course-group-summary::-webkit-details-marker {
+  display: none;
+}
+
+.course-group-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.94rem;
+}
+
+.course-group-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+
+.course-group-body {
+  padding: 0 1rem 0.9rem;
+  border-top: 1px solid #eee6e2;
 }
 
 .auth-tag {

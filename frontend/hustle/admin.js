@@ -8,10 +8,14 @@
   const institutionsEl = document.getElementById("institutions-list");
   const actionFeedbackEl = document.getElementById("action-feedback");
   const usersTbodyEl = document.getElementById("users-tbody");
-  const materialsTbodyEl = document.getElementById("materials-tbody");
+  const materialsGroupsEl = document.getElementById("materials-groups");
   const coursesTbodyEl = document.getElementById("courses-tbody");
+  const usersCountChip = document.getElementById("users-count-chip");
+  const materialsCountChip = document.getElementById("materials-count-chip");
+  const coursesCountChip = document.getElementById("courses-count-chip");
   const userSearchEl = document.getElementById("user-search");
   const materialSearchEl = document.getElementById("material-search");
+  const toggleAllCoursesBtn = document.getElementById("toggle-all-courses-btn");
   const refreshBtn = document.getElementById("refresh-btn");
   const testMoodleBtn = document.getElementById("test-moodle-btn");
   const clearCacheBtn = document.getElementById("clear-cache-btn");
@@ -20,6 +24,15 @@
   const chunksMeta = document.getElementById("chunks-meta");
   const chunksBody = document.getElementById("chunks-body");
   const chunksClose = document.getElementById("chunks-close");
+
+  let state = {
+    selectedInst: "ALL",
+    allExpanded: false,
+    overview: null,
+    users: [],
+    materials: [],
+    courses: [],
+  };
 
   function escapeHtml(value) {
     return String(value ?? "")
@@ -91,7 +104,6 @@
     const sys = overview.system || {};
     const ai = overview.ai || {};
     const adm = overview.admin || {};
-    const insts = overview.institutions || [];
 
     userPillEl.textContent = adm.email || adm.owner_id || "Admin";
     userPillEl.hidden = false;
@@ -135,23 +147,61 @@
       <dt>Vertex проєкт</dt><dd class="mono">${escapeHtml(ai.vertex_project || "—")} (${escapeHtml(ai.vertex_location || "global")})</dd>
       <dt>Серверний AI Studio ключ</dt><dd>${ai.server_gemini_key_configured ? '<span class="status-pill status-ok">Задано</span>' : '<span class="status-pill status-warn">Порожньо</span>'}</dd>
     `;
-
-    institutionsEl.innerHTML = insts.length
-      ? insts
-          .map(
-            (i) =>
-              `<span class="inst-pill">${escapeHtml(i.label)} · ${escapeHtml(i.users)} кор. / ${escapeHtml(i.courses)} курс.</span>`
-          )
-          .join("")
-      : '<span class="mono">Заклади ще не зафіксовані</span>';
   }
 
-  function renderUsers(users) {
-    if (!users.length) {
+  function renderInstitutionTabs() {
+    const insts = (state.overview && state.overview.institutions) || [];
+    const tabs = [
+      { key: "ALL", label: `Усі заклади (${state.users.length})` },
+      ...insts.map((i) => ({
+        key: i.label,
+        label: `${i.label} · ${i.users} кор. / ${i.courses} курс.`,
+      })),
+    ];
+    const hasUnassigned = state.users.some((u) => !(u.institutions && u.institutions.length));
+    if (hasUnassigned) {
+      tabs.push({ key: "NONE", label: "Без закладу" });
+    }
+    institutionsEl.innerHTML = tabs
+      .map(
+        (t) =>
+          `<button type="button" class="inst-tab${state.selectedInst === t.key ? " active" : ""}" data-inst="${escapeHtml(t.key)}">${escapeHtml(t.label)}</button>`
+      )
+      .join("");
+  }
+
+  function matchesInstitution(itemInsts) {
+    if (state.selectedInst === "ALL") return true;
+    const list = Array.isArray(itemInsts) ? itemInsts : [itemInsts].filter((x) => x && x !== "—");
+    if (state.selectedInst === "NONE") return list.length === 0;
+    return list.includes(state.selectedInst);
+  }
+
+  function renderUsers() {
+    const query = (userSearchEl.value || "").trim().toLowerCase();
+    const filtered = state.users.filter((u) => {
+      if (!matchesInstitution(u.institutions || [])) return false;
+      if (!query) return true;
+      const hay = [
+        u.owner_id,
+        u.email || "",
+        u.fullname || "",
+        u.moodle_username || "",
+        (u.institutions || []).join(" "),
+        u.auth_type || "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(query);
+    });
+
+    usersCountChip.textContent = filtered.length;
+    if (!filtered.length) {
       usersTbodyEl.innerHTML = '<tr><td colspan="6">Користувачів не знайдено.</td></tr>';
       return;
     }
-    usersTbodyEl.innerHTML = users
+
+    usersTbodyEl.innerHTML = filtered
       .map((u) => {
         const aiBadge = u.has_personal_ai_key
           ? `<span class="status-pill status-ok">${escapeHtml(u.personal_ai_model || "Підключено")}</span>`
@@ -180,38 +230,119 @@
       .join("");
   }
 
-  function renderMaterials(materials) {
-    if (!materials.length) {
-      materialsTbodyEl.innerHTML = '<tr><td colspan="6">Матеріалів не знайдено.</td></tr>';
+  function renderMaterialsByCourse() {
+    const query = (materialSearchEl.value || "").trim().toLowerCase();
+    const filtered = state.materials.filter((m) => {
+      if (!matchesInstitution(m.institution)) return false;
+      if (!query) return true;
+      const hay = [
+        m.filename,
+        m.course_title,
+        m.institution,
+        m.owner_label,
+        m.owner_id,
+      ]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(query);
+    });
+
+    materialsCountChip.textContent = filtered.length;
+    if (!filtered.length) {
+      materialsGroupsEl.innerHTML = '<p style="margin:0;color:var(--muted);">Матеріалів не знайдено.</p>';
       return;
     }
-    materialsTbodyEl.innerHTML = materials
-      .map((m) => {
-        const statePill = m.purged
-          ? '<span class="status-pill status-ok">очищено після парсингу</span>'
-          : `<span class="status-pill status-warn">${escapeHtml(m.status || "staging")}</span>`;
-        const chunksBtn = m.chunks_count > 0
-          ? `<button type="button" class="btn btn-sm" data-staging-id="${escapeHtml(m.staging_id)}">Текст (${escapeHtml(m.chunks_count)})</button>`
-          : '<span class="mono">0 фрагм.</span>';
+
+    const groupsMap = new Map();
+    for (const m of filtered) {
+      const key = `${m.owner_id}::${m.course_id}`;
+      if (!groupsMap.has(key)) {
+        groupsMap.set(key, {
+          key,
+          course_id: m.course_id,
+          course_title: m.course_title,
+          institution: m.institution,
+          owner_label: m.owner_label,
+          owner_id: m.owner_id,
+          total_bytes: 0,
+          latest_at: m.created_at || "",
+          items: [],
+        });
+      }
+      const g = groupsMap.get(key);
+      g.items.push(m);
+      g.total_bytes += Number(m.size_bytes || 0);
+      if ((m.created_at || "") > g.latest_at) g.latest_at = m.created_at || "";
+    }
+
+    const groups = Array.from(groupsMap.values());
+    const shouldAutoOpen = Boolean(query) || state.allExpanded;
+
+    materialsGroupsEl.innerHTML = groups
+      .map((g, idx) => {
+        const isOpen = shouldAutoOpen || idx === 0;
+        const rowsHtml = g.items
+          .map((m) => {
+            const statePill = m.purged
+              ? '<span class="status-pill status-ok">очищено після парсингу</span>'
+              : `<span class="status-pill status-warn">${escapeHtml(m.status || "staging")}</span>`;
+            const chunksBtn = m.chunks_count > 0
+              ? `<button type="button" class="btn btn-sm" data-staging-id="${escapeHtml(m.staging_id)}">Текст (${escapeHtml(m.chunks_count)})</button>`
+              : '<span class="mono">0 фрагм.</span>';
+            return `
+              <tr>
+                <td><strong>${escapeHtml(m.filename)}</strong><br><span class="mono">${escapeHtml(m.content_type || "")}</span></td>
+                <td>${escapeHtml(formatBytes(m.size_bytes))}</td>
+                <td>${statePill}</td>
+                <td>${chunksBtn}</td>
+                <td>${formatDate(m.created_at)}</td>
+              </tr>`;
+          })
+          .join("");
+
         return `
-          <tr>
-            <td><strong>${escapeHtml(m.filename)}</strong><br><span class="mono">${escapeHtml(m.content_type || "")}</span></td>
-            <td>${escapeHtml(m.course_title)}<br><span class="mono">${escapeHtml(m.institution || "—")}</span></td>
-            <td>${escapeHtml(m.owner_label)}<br><span class="mono">${escapeHtml(m.owner_id)}</span></td>
-            <td>${escapeHtml(formatBytes(m.size_bytes))}<br>${statePill}</td>
-            <td>${chunksBtn}</td>
-            <td>${formatDate(m.created_at)}</td>
-          </tr>`;
+          <details class="course-group"${isOpen ? " open" : ""}>
+            <summary class="course-group-summary">
+              <div class="course-group-title">
+                <strong>${escapeHtml(g.course_title)}</strong>
+                <span class="mono">#${escapeHtml(g.course_id)}</span>
+                <span class="auth-tag">${escapeHtml(g.institution || "—")}</span>
+              </div>
+              <div class="course-group-meta">
+                <span>${escapeHtml(g.owner_label)}</span>
+                <span><strong>${escapeHtml(g.items.length)}</strong> файл. (${escapeHtml(formatBytes(g.total_bytes))})</span>
+                <span>${formatDate(g.latest_at)}</span>
+              </div>
+            </summary>
+            <div class="course-group-body">
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Файл</th>
+                      <th>Розмір</th>
+                      <th>Стан</th>
+                      <th>Витягнутий текст</th>
+                      <th>Дата</th>
+                    </tr>
+                  </thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+              </div>
+            </div>
+          </details>`;
       })
       .join("");
   }
 
-  function renderCourses(courses) {
-    if (!courses.length) {
-      coursesTbodyEl.innerHTML = '<tr><td colspan="5">Курсів ще немає.</td></tr>';
+  function renderCourses() {
+    const filtered = state.courses.filter((c) => matchesInstitution(c.institution));
+    coursesCountChip.textContent = filtered.length;
+    if (!filtered.length) {
+      coursesTbodyEl.innerHTML = '<tr><td colspan="5">Курсів не знайдено.</td></tr>';
       return;
     }
-    coursesTbodyEl.innerHTML = courses
+    coursesTbodyEl.innerHTML = filtered
       .map(
         (c) => `
         <tr>
@@ -223,6 +354,13 @@
         </tr>`
       )
       .join("");
+  }
+
+  function renderAllLists() {
+    renderInstitutionTabs();
+    renderUsers();
+    renderMaterialsByCourse();
+    renderCourses();
   }
 
   async function openChunksDialog(stagingId) {
@@ -254,26 +392,12 @@
       : "<p>Витягнутого тексту не знайдено.</p>";
   }
 
-  async function loadUsers(query = "") {
-    const res = await apiJson(`/api/admin/users?limit=200&q=${encodeURIComponent(query)}`);
-    if (res.ok && res.data) {
-      renderUsers(res.data.users || []);
-    }
-  }
-
-  async function loadMaterials(query = "") {
-    const res = await apiJson(`/api/admin/materials?limit=100&q=${encodeURIComponent(query)}`);
-    if (res.ok && res.data) {
-      renderMaterials(res.data.materials || []);
-    }
-  }
-
   async function loadAll() {
     const [ov, us, ma, co] = await Promise.all([
       apiJson("/api/admin/overview"),
-      apiJson(`/api/admin/users?limit=200&q=${encodeURIComponent(userSearchEl.value || "")}`),
-      apiJson(`/api/admin/materials?limit=100&q=${encodeURIComponent(materialSearchEl.value || "")}`),
-      apiJson("/api/admin/courses?limit=50"),
+      apiJson("/api/admin/users?limit=500"),
+      apiJson("/api/admin/materials?limit=500"),
+      apiJson("/api/admin/courses?limit=500"),
     ]);
 
     if (ov.status === 401) {
@@ -296,25 +420,31 @@
 
     gateEl.hidden = true;
     contentEl.hidden = false;
+    state.overview = ov.data;
+    state.users = (us.ok && us.data && us.data.users) || [];
+    state.materials = (ma.ok && ma.data && ma.data.materials) || [];
+    state.courses = (co.ok && co.data && co.data.courses) || [];
     renderOverview(ov.data);
-    renderUsers((us.ok && us.data && us.data.users) || []);
-    renderMaterials((ma.ok && ma.data && ma.data.materials) || []);
-    renderCourses((co.ok && co.data && co.data.courses) || []);
+    renderAllLists();
   }
 
-  let userSearchTimer = null;
-  userSearchEl.addEventListener("input", () => {
-    clearTimeout(userSearchTimer);
-    userSearchTimer = setTimeout(() => loadUsers(userSearchEl.value || ""), 220);
+  institutionsEl.addEventListener("click", (ev) => {
+    const tab = ev.target.closest("[data-inst]");
+    if (!tab) return;
+    state.selectedInst = tab.getAttribute("data-inst") || "ALL";
+    renderAllLists();
   });
 
-  let matSearchTimer = null;
-  materialSearchEl.addEventListener("input", () => {
-    clearTimeout(matSearchTimer);
-    matSearchTimer = setTimeout(() => loadMaterials(materialSearchEl.value || ""), 220);
+  userSearchEl.addEventListener("input", () => renderUsers());
+  materialSearchEl.addEventListener("input", () => renderMaterialsByCourse());
+
+  toggleAllCoursesBtn.addEventListener("click", () => {
+    state.allExpanded = !state.allExpanded;
+    toggleAllCoursesBtn.textContent = state.allExpanded ? "Згорнути всі" : "Розгорнути всі";
+    renderMaterialsByCourse();
   });
 
-  materialsTbodyEl.addEventListener("click", (ev) => {
+  materialsGroupsEl.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-staging-id]");
     if (btn) {
       openChunksDialog(btn.getAttribute("data-staging-id"));

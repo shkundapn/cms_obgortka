@@ -7,8 +7,8 @@
   <title>Адмін-панель — Hustle</title>
   <link rel="icon" type="image/svg+xml" href="brand-favicon.svg?v=df13b21e">
   <link rel="stylesheet" href="brand.css">
-  <link rel="stylesheet" href="admin.css?v=20261122d">
-  <script src="admin.js?v=20261122d" defer></script>
+  <link rel="stylesheet" href="admin.css?v=20261122e">
+  <script src="admin.js?v=20261122e" defer></script>
 </head>
 <body>
   <div class="admin-shell">
@@ -95,16 +95,20 @@
 
       <section class="panel-card">
         <div class="panel-header">
-          <h2>Курси <span class="count-chip" id="courses-count-chip">0</span></h2>
+          <h2>Кластери курсів (за закладом і кодом) <span class="count-chip" id="courses-count-chip">0</span></h2>
+          <div class="toolbar">
+            <button type="button" class="btn btn-sm" id="courses-view-toggle">Показати таблицею</button>
+          </div>
         </div>
-        <div class="table-wrap">
+        <div id="courses-clusters" class="cluster-institutions"></div>
+        <div id="courses-table-wrap" class="table-wrap" hidden>
           <table>
             <thead>
               <tr>
                 <th>Курс</th>
                 <th>Заклад</th>
                 <th>Власник</th>
-                <th>Теми / Файли</th>
+                <th>Теми / Матеріали</th>
                 <th>Оновлено</th>
               </tr>
             </thead>

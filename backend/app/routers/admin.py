@@ -1,5 +1,6 @@
 import base64
 from dataclasses import dataclass
+import html
 import json
 from pathlib import Path
 import sqlite3
@@ -375,13 +376,15 @@ async def list_admin_courses(
                 c.owner_id,
                 c.authority,
                 c.moodle_url,
+                c.shortname,
                 c.title,
                 c.source_type,
                 c.updated_at,
                 u.email AS owner_email,
                 u.fullname AS owner_name,
                 (SELECT COUNT(*) FROM topic_snapshots t WHERE t.course_id = c.course_id AND t.owner_id = c.owner_id) AS topic_count,
-                (SELECT COUNT(*) FROM temp_staging s WHERE s.course_id = c.course_id AND s.owner_id = c.owner_id) AS materials_count
+                (SELECT COUNT(*) FROM temp_staging s WHERE s.course_id = c.course_id AND s.owner_id = c.owner_id) AS materials_count,
+                (SELECT COUNT(*) FROM module_chunks m WHERE m.course_id = c.course_id AND m.owner_id = c.owner_id) AS chunks_count
             FROM workspace_courses c
             LEFT JOIN platform_users u ON u.owner_id = c.owner_id
             ORDER BY c.updated_at DESC
@@ -397,10 +400,12 @@ async def list_admin_courses(
                 "owner_id": r["owner_id"],
                 "owner_label": r["owner_name"] or r["owner_email"] or r["owner_id"],
                 "institution": _format_institution(r["authority"], r["moodle_url"], r["owner_id"]),
-                "title": r["title"],
+                "shortname": html.unescape(r["shortname"] or ""),
+                "title": html.unescape(r["title"] or ""),
                 "source_type": r["source_type"],
                 "topic_count": int(r["topic_count"] or 0),
                 "materials_count": int(r["materials_count"] or 0),
+                "chunks_count": int(r["chunks_count"] or 0),
                 "updated_at": r["updated_at"],
             }
             for r in rows

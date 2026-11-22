@@ -396,6 +396,87 @@ th {
   border-top: 1px solid #eee6e2;
 }
 
+.cluster-institutions {
+  display: grid;
+  gap: 1.15rem;
+}
+
+.cluster-inst-block {
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  padding: 0.9rem 1rem;
+  background: var(--paper);
+}
+
+.cluster-inst-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.cluster-inst-head h3 {
+  margin: 0;
+  font-size: 0.98rem;
+  color: var(--plum);
+}
+
+.cluster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+  gap: 0.7rem;
+}
+
+.cluster-card {
+  background: var(--card);
+  border: 1px solid #e4dad5;
+  border-radius: 0.65rem;
+  padding: 0.75rem 0.9rem;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.cluster-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.cluster-code-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.12rem 0.5rem;
+  border-radius: 0.4rem;
+  background: var(--plum-soft);
+  color: var(--plum);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.cluster-meta {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.cluster-owners {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.cluster-owner-chip {
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  background: var(--paper);
+  border: 1px solid var(--border);
+  font-size: 0.75rem;
+}
+
 .auth-tag {
   display: inline-block;
   margin-left: 0.35rem;

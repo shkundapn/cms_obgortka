@@ -9,7 +9,10 @@
   const actionFeedbackEl = document.getElementById("action-feedback");
   const usersTbodyEl = document.getElementById("users-tbody");
   const materialsGroupsEl = document.getElementById("materials-groups");
+  const coursesClustersEl = document.getElementById("courses-clusters");
+  const coursesTableWrapEl = document.getElementById("courses-table-wrap");
   const coursesTbodyEl = document.getElementById("courses-tbody");
+  const coursesViewToggleBtn = document.getElementById("courses-view-toggle");
   const usersCountChip = document.getElementById("users-count-chip");
   const materialsCountChip = document.getElementById("materials-count-chip");
   const coursesCountChip = document.getElementById("courses-count-chip");
@@ -28,6 +31,7 @@
   let state = {
     selectedInst: "ALL",
     allExpanded: false,
+    coursesAsTable: false,
     overview: null,
     users: [],
     materials: [],
@@ -339,22 +343,91 @@
 
   function renderCourses() {
     const filtered = state.courses.filter((c) => matchesInstitution(c.institution));
-    coursesCountChip.textContent = filtered.length;
-    if (!filtered.length) {
-      coursesTbodyEl.innerHTML = '<tr><td colspan="5">Курсів не знайдено.</td></tr>';
+
+    coursesTbodyEl.innerHTML = filtered.length
+      ? filtered
+          .map(
+            (c) => `
+            <tr>
+              <td><strong>${escapeHtml(c.title)}</strong> <span class="mono">#${escapeHtml(c.course_id)}</span>${c.shortname && c.shortname !== c.title ? `<br><span class="mono">${escapeHtml(c.shortname)}</span>` : ""}</td>
+              <td>${escapeHtml(c.institution || "—")}</td>
+              <td>${escapeHtml(c.owner_label || c.owner_id)}<br><span class="mono">${escapeHtml(c.owner_id)}</span></td>
+              <td>${escapeHtml(c.topic_count ?? 0)} тем / ${escapeHtml(c.materials_count ?? 0)} файл. / ${escapeHtml(c.chunks_count ?? 0)} фрагм.</td>
+              <td>${formatDate(c.updated_at)}</td>
+            </tr>`
+          )
+          .join("")
+      : '<tr><td colspan="5">Курсів не знайдено.</td></tr>';
+
+    const instGroups = new Map();
+    let uniqueCourseClusters = 0;
+    for (const c of filtered) {
+      const inst = c.institution || "Без закладу";
+      if (!instGroups.has(inst)) instGroups.set(inst, new Map());
+      const byCode = instGroups.get(inst);
+      const codeKey = String(c.course_id);
+      if (!byCode.has(codeKey)) {
+        uniqueCourseClusters += 1;
+        byCode.set(codeKey, {
+          course_id: c.course_id,
+          shortname: c.shortname || "",
+          title: c.title || `Course #${c.course_id}`,
+          topics_sum: 0,
+          files_sum: 0,
+          chunks_sum: 0,
+          owners: [],
+        });
+      }
+      const cl = byCode.get(codeKey);
+      cl.topics_sum += Number(c.topic_count || 0);
+      cl.files_sum += Number(c.materials_count || 0);
+      cl.chunks_sum += Number(c.chunks_count || 0);
+      const ownerName = c.owner_label || c.owner_id;
+      if (!cl.owners.includes(ownerName)) cl.owners.push(ownerName);
+      if (c.shortname && c.shortname !== cl.title && !cl.shortname) cl.shortname = c.shortname;
+    }
+
+    coursesCountChip.textContent = state.coursesAsTable ? filtered.length : uniqueCourseClusters;
+    coursesClustersEl.hidden = state.coursesAsTable;
+    coursesTableWrapEl.hidden = !state.coursesAsTable;
+
+    if (!instGroups.size) {
+      coursesClustersEl.innerHTML = '<p style="margin:0;color:var(--muted);">Курсів не знайдено.</p>';
       return;
     }
-    coursesTbodyEl.innerHTML = filtered
-      .map(
-        (c) => `
-        <tr>
-          <td><strong>${escapeHtml(c.title)}</strong> <span class="mono">#${escapeHtml(c.course_id)}</span></td>
-          <td>${escapeHtml(c.institution || "—")}</td>
-          <td>${escapeHtml(c.owner_label || c.owner_id)}<br><span class="mono">${escapeHtml(c.owner_id)}</span></td>
-          <td>${escapeHtml(c.topic_count ?? 0)} тем / ${escapeHtml(c.materials_count ?? 0)} файл.</td>
-          <td>${formatDate(c.updated_at)}</td>
-        </tr>`
-      )
+
+    coursesClustersEl.innerHTML = Array.from(instGroups.entries())
+      .map(([inst, byCode]) => {
+        const clusters = Array.from(byCode.values()).sort((a, b) => b.owners.length - a.owners.length || a.course_id - b.course_id);
+        const cardsHtml = clusters
+          .map((cl) => {
+            const codeLabel = cl.shortname && cl.shortname !== cl.title
+              ? `#${cl.course_id} · ${cl.shortname}`
+              : `#${cl.course_id}`;
+            const ownersHtml = cl.owners
+              .map((o) => `<span class="cluster-owner-chip">${escapeHtml(o)}</span>`)
+              .join("");
+            return `
+              <div class="cluster-card">
+                <div class="cluster-code-row">
+                  <span class="cluster-code-badge">${escapeHtml(codeLabel)}</span>
+                  <span class="cluster-meta"><strong>${escapeHtml(cl.owners.length)}</strong> студ.</span>
+                </div>
+                <div><strong>${escapeHtml(cl.title)}</strong></div>
+                <div class="cluster-meta">${escapeHtml(cl.topics_sum)} тем · ${escapeHtml(cl.files_sum)} файл. · ${escapeHtml(cl.chunks_sum)} фрагм.</div>
+                <div class="cluster-owners">${ownersHtml}</div>
+              </div>`;
+          })
+          .join("");
+        return `
+          <div class="cluster-inst-block">
+            <div class="cluster-inst-head">
+              <h3>${escapeHtml(inst)}</h3>
+              <span class="cluster-meta">${escapeHtml(clusters.length)} унікальних курсів</span>
+            </div>
+            <div class="cluster-grid">${cardsHtml}</div>
+          </div>`;
+      })
       .join("");
   }
 
@@ -444,6 +517,12 @@
     state.allExpanded = !state.allExpanded;
     toggleAllCoursesBtn.textContent = state.allExpanded ? "Згорнути всі" : "Розгорнути всі";
     renderMaterialsByCourse();
+  });
+
+  coursesViewToggleBtn.addEventListener("click", () => {
+    state.coursesAsTable = !state.coursesAsTable;
+    coursesViewToggleBtn.textContent = state.coursesAsTable ? "Показати кластери" : "Показати таблицею";
+    renderCourses();
   });
 
   materialsGroupsEl.addEventListener("click", (ev) => {

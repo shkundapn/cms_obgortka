@@ -191,6 +191,7 @@ class GeminiService:
         try:
             async with _get_gemini_semaphore():
                 resp = None
+                last_non_404_resp = None
                 token_refreshed = False
                 rate_retries = 0
                 max_rate_retries = 2
@@ -200,14 +201,20 @@ class GeminiService:
                         raw = [
                             (self.vertex_location, primary_model),
                             (self.vertex_location, self.model),
+                            ("global", "gemini-3.6-flash"),
                             ("global", "gemini-2.5-flash"),
                             ("us-central1", "gemini-2.5-flash"),
-                            ("us-central1", "gemini-2.0-flash"),
                         ]
                     else:
                         raw = [
                             ("", m)
-                            for m in dict.fromkeys([primary_model, self.model, "gemini-2.5-flash", "gemini-2.0-flash"])
+                            for m in dict.fromkeys([
+                                primary_model,
+                                self.model,
+                                "gemini-3.6-flash",
+                                "gemini-3.8-flash-lite",
+                                "gemini-2.5-flash",
+                            ])
                         ]
                     return list(dict.fromkeys(raw))
                 targets = _build_targets(use_vertex)
@@ -305,6 +312,7 @@ class GeminiService:
                         continue
 
                     if resp.status_code in (429, 503):
+                        last_non_404_resp = resp
                         if fb_idx == 0 and rate_retries < max_rate_retries:
                             delay = _retry_delay_seconds(resp, rate_retries)
                             rate_retries += 1
@@ -332,6 +340,9 @@ class GeminiService:
                             rate_retries = 0
                             continue
                     break
+
+            if (resp is None or resp.status_code == 404) and last_non_404_resp is not None:
+                resp = last_non_404_resp
 
             if resp is None or resp.status_code != 200:
                 code = resp.status_code if resp is not None else 502

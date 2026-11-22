@@ -331,7 +331,23 @@ async def test_timeout_on_primary_model_falls_back_to_gemini_25_flash(monkeypatc
     out = await GeminiService(api_key="test-fallback-key", model="gemini-3.8-flash").generate_content("Ping")
     assert out == "FALLBACK_OK"
     assert any("gemini-3.8-flash" in u for u in seen_urls)
-    assert any("gemini-2.5-flash" in u for u in seen_urls)
+    assert any("gemini-3.6-flash" in u for u in seen_urls)
+
+
+@pytest.mark.asyncio
+async def test_503_with_404_fallbacks_preserves_503(monkeypatch):
+    def handle(request):
+        if "gemini-3.8-flash:" in str(request.url):
+            return httpx.Response(503, json={"error": {"message": "This model is currently experiencing high demand."}})
+        return httpx.Response(404, json={"error": {"message": "Model not found"}})
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original(transport=httpx.MockTransport(handle), **kwargs))
+    monkeypatch.setattr("app.services.gemini_service._retry_delay_seconds", lambda resp, idx: 0.0)
+    with pytest.raises(LearningProviderError) as exc_info:
+        await GeminiService(api_key="test-503-key", model="gemini-3.8-flash").generate_content("Ping", raise_on_error=True)
+    assert exc_info.value.status_code == 502
+    assert "не відповідає" in exc_info.value.message
 
 
 @pytest.mark.asyncio

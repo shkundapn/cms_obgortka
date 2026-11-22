@@ -7,8 +7,8 @@
   <title>Адмін-панель — Hustle</title>
   <link rel="icon" type="image/svg+xml" href="brand-favicon.svg?v=df13b21e">
   <link rel="stylesheet" href="brand.css">
-  <link rel="stylesheet" href="admin.css?v=20261122">
-  <script src="admin.js?v=20261122" defer></script>
+  <link rel="stylesheet" href="admin.css?v=20261122b">
+  <script src="admin.js?v=20261122b" defer></script>
 </head>
 <body>
   <div class="admin-shell">
@@ -47,17 +47,18 @@
 
         <article class="panel-card">
           <div class="panel-header">
-            <h2>ШІ-провайдер</h2>
+            <h2>ШІ-провайдер і заклади</h2>
           </div>
           <dl class="kv-list" id="ai-kv"></dl>
+          <div class="inst-pills" id="institutions-list"></div>
         </article>
       </section>
 
       <section class="panel-card" style="margin-bottom: 1.5rem;">
         <div class="panel-header">
-          <h2>Користувачі</h2>
+          <h2>Усі користувачі (Google, Moodle, гості)</h2>
           <div class="toolbar">
-            <input type="search" class="search-input" id="user-search" placeholder="Пошук за email, ім’ям, Moodle..." aria-label="Пошук користувачів">
+            <input type="search" class="search-input" id="user-search" placeholder="Пошук за email, ім’ям, закладом, Moodle..." aria-label="Пошук користувачів">
           </div>
         </div>
         <div class="table-wrap">
@@ -65,14 +66,38 @@
             <thead>
               <tr>
                 <th>Користувач</th>
-                <th>Email</th>
-                <th>Moodle</th>
-                <th>Курси</th>
+                <th>Заклад / LMS</th>
+                <th>Email / Moodle</th>
+                <th>Курси / Файли</th>
                 <th>Особистий AI</th>
-                <th>Остання активність</th>
+                <th>Активність</th>
               </tr>
             </thead>
             <tbody id="users-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel-card" style="margin-bottom: 1.5rem;">
+        <div class="panel-header">
+          <h2>Завантажені матеріали</h2>
+          <div class="toolbar">
+            <input type="search" class="search-input" id="material-search" placeholder="Пошук за файлом, курсом, закладом..." aria-label="Пошук матеріалів">
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Файл</th>
+                <th>Курс і заклад</th>
+                <th>Хто завантажив</th>
+                <th>Розмір / Стан</th>
+                <th>Витягнутий текст</th>
+                <th>Дата</th>
+              </tr>
+            </thead>
+            <tbody id="materials-tbody"></tbody>
           </table>
         </div>
       </section>
@@ -86,9 +111,9 @@
             <thead>
               <tr>
                 <th>Курс</th>
+                <th>Заклад</th>
                 <th>Власник</th>
-                <th>Джерело</th>
-                <th>Теми</th>
+                <th>Теми / Файли</th>
                 <th>Оновлено</th>
               </tr>
             </thead>
@@ -98,5 +123,16 @@
       </section>
     </main>
   </div>
+
+  <dialog id="chunks-dialog" class="chunks-dialog">
+    <div class="chunks-dialog-head">
+      <div>
+        <h3 id="chunks-title">Матеріал</h3>
+        <div class="mono" id="chunks-meta"></div>
+      </div>
+      <button type="button" class="btn" id="chunks-close">Закрити</button>
+    </div>
+    <div id="chunks-body" class="chunks-body"></div>
+  </dialog>
 </body>
 </html>

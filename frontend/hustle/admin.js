@@ -5,13 +5,21 @@
   const kpiGridEl = document.getElementById("kpi-grid");
   const systemKvEl = document.getElementById("system-kv");
   const aiKvEl = document.getElementById("ai-kv");
+  const institutionsEl = document.getElementById("institutions-list");
   const actionFeedbackEl = document.getElementById("action-feedback");
   const usersTbodyEl = document.getElementById("users-tbody");
+  const materialsTbodyEl = document.getElementById("materials-tbody");
   const coursesTbodyEl = document.getElementById("courses-tbody");
   const userSearchEl = document.getElementById("user-search");
+  const materialSearchEl = document.getElementById("material-search");
   const refreshBtn = document.getElementById("refresh-btn");
   const testMoodleBtn = document.getElementById("test-moodle-btn");
   const clearCacheBtn = document.getElementById("clear-cache-btn");
+  const chunksDialog = document.getElementById("chunks-dialog");
+  const chunksTitle = document.getElementById("chunks-title");
+  const chunksMeta = document.getElementById("chunks-meta");
+  const chunksBody = document.getElementById("chunks-body");
+  const chunksClose = document.getElementById("chunks-close");
 
   function escapeHtml(value) {
     return String(value ?? "")
@@ -83,18 +91,19 @@
     const sys = overview.system || {};
     const ai = overview.ai || {};
     const adm = overview.admin || {};
+    const insts = overview.institutions || [];
 
     userPillEl.textContent = adm.email || adm.owner_id || "Admin";
     userPillEl.hidden = false;
 
     const kpis = [
-      ["Користувачі", c.users ?? 0],
+      ["Усього користувачів", c.users ?? 0],
+      ["Google-акаунтів", c.google_users ?? 0],
       ["Особисті AI-ключі", c.personal_ai_keys ?? 0],
       ["Курси", c.courses ?? 0],
+      ["Завантажені файли", c.materials ?? 0],
+      ["Фрагменти тексту", c.chunks ?? 0],
       ["Теми", c.topics ?? 0],
-      ["Конспекти (mixes)", c.topic_mixes ?? 0],
-      ["Дедлайни в кеші", c.cached_assignments ?? 0],
-      ["Усні захисти", c.oral_defense_sessions ?? 0],
     ];
     kpiGridEl.innerHTML = kpis
       .map(
@@ -107,11 +116,11 @@
       .join("");
 
     systemKvEl.innerHTML = `
-      <dt>Moodle URL</dt><dd class="mono">${escapeHtml(sys.moodle_base_url || "—")}</dd>
+      <dt>Moodle за замовчуванням</dt><dd class="mono">${escapeHtml(sys.moodle_base_url || "—")}</dd>
       <dt>Mock-режим</dt><dd>${sys.moodle_mock_mode ? '<span class="status-pill status-warn">Увімкнено</span>' : '<span class="status-pill status-ok">Вимкнено</span>'}</dd>
       <dt>Аптайм сервера</dt><dd>${escapeHtml(formatUptime(sys.uptime_seconds))}</dd>
       <dt>Розмір БД</dt><dd>${escapeHtml(formatBytes(sys.db_size_bytes))}</dd>
-      <dt>Staging-файли</dt><dd>${escapeHtml(sys.staging_files_count ?? 0)} (${escapeHtml(formatBytes(sys.staging_bytes))})</dd>
+      <dt>Staging на диску</dt><dd>${escapeHtml(sys.staging_files_count ?? 0)} (${escapeHtml(formatBytes(sys.staging_bytes))})</dd>
     `;
 
     const modeBadge =
@@ -126,6 +135,15 @@
       <dt>Vertex проєкт</dt><dd class="mono">${escapeHtml(ai.vertex_project || "—")} (${escapeHtml(ai.vertex_location || "global")})</dd>
       <dt>Серверний AI Studio ключ</dt><dd>${ai.server_gemini_key_configured ? '<span class="status-pill status-ok">Задано</span>' : '<span class="status-pill status-warn">Порожньо</span>'}</dd>
     `;
+
+    institutionsEl.innerHTML = insts.length
+      ? insts
+          .map(
+            (i) =>
+              `<span class="inst-pill">${escapeHtml(i.label)} · ${escapeHtml(i.users)} кор. / ${escapeHtml(i.courses)} курс.</span>`
+          )
+          .join("")
+      : '<span class="mono">Заклади ще не зафіксовані</span>';
   }
 
   function renderUsers(users) {
@@ -138,14 +156,51 @@
         const aiBadge = u.has_personal_ai_key
           ? `<span class="status-pill status-ok">${escapeHtml(u.personal_ai_model || "Підключено")}</span>`
           : '<span class="status-pill status-warn">Немає</span>';
+        const instText = (u.institutions && u.institutions.length)
+          ? u.institutions.map((x) => `<div>${escapeHtml(x)}</div>`).join("")
+          : "—";
+        const contactParts = [];
+        if (u.email) contactParts.push(escapeHtml(u.email));
+        if (u.moodle_username) contactParts.push(`<span class="mono">@${escapeHtml(u.moodle_username)}</span>`);
+        const displayName = u.fullname || (u.auth_type === "Moodle" ? "Moodle-користувач" : "Гість");
         return `
           <tr>
-            <td><strong>${escapeHtml(u.fullname || "—")}</strong><br><span class="mono">${escapeHtml(u.owner_id)}</span></td>
-            <td>${escapeHtml(u.email || "—")}</td>
-            <td class="mono">${escapeHtml(u.moodle_username || "—")}</td>
-            <td>${escapeHtml(u.course_count ?? 0)}</td>
+            <td>
+              <strong>${escapeHtml(displayName)}</strong>
+              <span class="auth-tag">${escapeHtml(u.auth_type || "—")}</span>
+              <br><span class="mono">${escapeHtml(u.owner_id)}</span>
+            </td>
+            <td>${instText}</td>
+            <td>${contactParts.join("<br>") || "—"}</td>
+            <td>${escapeHtml(u.course_count ?? 0)} курс. / ${escapeHtml(u.materials_count ?? 0)} файл.</td>
             <td>${aiBadge}</td>
             <td>${formatDate(u.last_paired_at || u.created_at)}</td>
+          </tr>`;
+      })
+      .join("");
+  }
+
+  function renderMaterials(materials) {
+    if (!materials.length) {
+      materialsTbodyEl.innerHTML = '<tr><td colspan="6">Матеріалів не знайдено.</td></tr>';
+      return;
+    }
+    materialsTbodyEl.innerHTML = materials
+      .map((m) => {
+        const statePill = m.purged
+          ? '<span class="status-pill status-ok">очищено після парсингу</span>'
+          : `<span class="status-pill status-warn">${escapeHtml(m.status || "staging")}</span>`;
+        const chunksBtn = m.chunks_count > 0
+          ? `<button type="button" class="btn btn-sm" data-staging-id="${escapeHtml(m.staging_id)}">Текст (${escapeHtml(m.chunks_count)})</button>`
+          : '<span class="mono">0 фрагм.</span>';
+        return `
+          <tr>
+            <td><strong>${escapeHtml(m.filename)}</strong><br><span class="mono">${escapeHtml(m.content_type || "")}</span></td>
+            <td>${escapeHtml(m.course_title)}<br><span class="mono">${escapeHtml(m.institution || "—")}</span></td>
+            <td>${escapeHtml(m.owner_label)}<br><span class="mono">${escapeHtml(m.owner_id)}</span></td>
+            <td>${escapeHtml(formatBytes(m.size_bytes))}<br>${statePill}</td>
+            <td>${chunksBtn}</td>
+            <td>${formatDate(m.created_at)}</td>
           </tr>`;
       })
       .join("");
@@ -161,26 +216,63 @@
         (c) => `
         <tr>
           <td><strong>${escapeHtml(c.title)}</strong> <span class="mono">#${escapeHtml(c.course_id)}</span></td>
-          <td class="mono">${escapeHtml(c.owner_id)}</td>
-          <td>${escapeHtml(c.source_type || "—")}</td>
-          <td>${escapeHtml(c.topic_count ?? 0)}</td>
+          <td>${escapeHtml(c.institution || "—")}</td>
+          <td>${escapeHtml(c.owner_label || c.owner_id)}<br><span class="mono">${escapeHtml(c.owner_id)}</span></td>
+          <td>${escapeHtml(c.topic_count ?? 0)} тем / ${escapeHtml(c.materials_count ?? 0)} файл.</td>
           <td>${formatDate(c.updated_at)}</td>
         </tr>`
       )
       .join("");
   }
 
+  async function openChunksDialog(stagingId) {
+    chunksTitle.textContent = "Завантаження...";
+    chunksMeta.textContent = "";
+    chunksBody.innerHTML = "";
+    if (typeof chunksDialog.showModal === "function") {
+      chunksDialog.showModal();
+    }
+    const res = await apiJson(`/api/admin/materials/${encodeURIComponent(stagingId)}/chunks`);
+    if (!res.ok || !res.data) {
+      chunksTitle.textContent = "Помилка";
+      chunksBody.innerHTML = "<p>Не вдалося завантажити фрагменти матеріалу.</p>";
+      return;
+    }
+    chunksTitle.textContent = res.data.filename || "Матеріал";
+    chunksMeta.textContent = `${res.data.content_type || ""} · ${formatBytes(res.data.size_bytes)}`;
+    const chunks = res.data.chunks || [];
+    chunksBody.innerHTML = chunks.length
+      ? chunks
+          .map(
+            (ch) => `
+            <div class="chunk-item">
+              <h4>${escapeHtml(ch.heading || ch.chunk_id)}</h4>
+              <pre>${escapeHtml(ch.content_text || "")}</pre>
+            </div>`
+          )
+          .join("")
+      : "<p>Витягнутого тексту не знайдено.</p>";
+  }
+
   async function loadUsers(query = "") {
-    const res = await apiJson(`/api/admin/users?limit=100&q=${encodeURIComponent(query)}`);
+    const res = await apiJson(`/api/admin/users?limit=200&q=${encodeURIComponent(query)}`);
     if (res.ok && res.data) {
       renderUsers(res.data.users || []);
     }
   }
 
+  async function loadMaterials(query = "") {
+    const res = await apiJson(`/api/admin/materials?limit=100&q=${encodeURIComponent(query)}`);
+    if (res.ok && res.data) {
+      renderMaterials(res.data.materials || []);
+    }
+  }
+
   async function loadAll() {
-    const [ov, us, co] = await Promise.all([
+    const [ov, us, ma, co] = await Promise.all([
       apiJson("/api/admin/overview"),
-      apiJson(`/api/admin/users?limit=100&q=${encodeURIComponent(userSearchEl.value || "")}`),
+      apiJson(`/api/admin/users?limit=200&q=${encodeURIComponent(userSearchEl.value || "")}`),
+      apiJson(`/api/admin/materials?limit=100&q=${encodeURIComponent(materialSearchEl.value || "")}`),
       apiJson("/api/admin/courses?limit=50"),
     ]);
 
@@ -206,13 +298,31 @@
     contentEl.hidden = false;
     renderOverview(ov.data);
     renderUsers((us.ok && us.data && us.data.users) || []);
+    renderMaterials((ma.ok && ma.data && ma.data.materials) || []);
     renderCourses((co.ok && co.data && co.data.courses) || []);
   }
 
-  let searchTimer = null;
+  let userSearchTimer = null;
   userSearchEl.addEventListener("input", () => {
-    clearTimeout(searchTimer);
-    searchTimer = setTimeout(() => loadUsers(userSearchEl.value || ""), 220);
+    clearTimeout(userSearchTimer);
+    userSearchTimer = setTimeout(() => loadUsers(userSearchEl.value || ""), 220);
+  });
+
+  let matSearchTimer = null;
+  materialSearchEl.addEventListener("input", () => {
+    clearTimeout(matSearchTimer);
+    matSearchTimer = setTimeout(() => loadMaterials(materialSearchEl.value || ""), 220);
+  });
+
+  materialsTbodyEl.addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-staging-id]");
+    if (btn) {
+      openChunksDialog(btn.getAttribute("data-staging-id"));
+    }
+  });
+
+  chunksClose.addEventListener("click", () => {
+    if (typeof chunksDialog.close === "function") chunksDialog.close();
   });
 
   refreshBtn.addEventListener("click", () => loadAll());

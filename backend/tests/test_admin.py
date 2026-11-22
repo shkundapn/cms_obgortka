@@ -82,6 +82,33 @@ def test_admin_overview_users_courses_and_cache_clear(monkeypatch, tmp_path):
                 """,
                 ("google:sub-admin-1", 101, "ucu", "Linear Algebra", "LA", "https://learn.ucu.edu.ua", "moodle", "{}"),
             )
+            conn.execute(
+                """
+                INSERT INTO workspace_courses (
+                    owner_id, course_id, authority, title, shortname, moodle_url, source_type, tools_config_json, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                """,
+                ("moodle:vns.lpnu.ua:42", 202, "lpnu", "Algorithms", "ALG", "https://vns.lpnu.ua", "moodle", "{}"),
+            )
+            conn.execute(
+                """
+                INSERT INTO temp_staging (
+                    staging_id, owner_id, course_id, module_id, filename, content_type, size_bytes, sha256_hash, storage_key, created_at, expires_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now', '+1 hour'))
+                """,
+                ("stg-1", "moodle:vns.lpnu.ua:42", 202, 55, "lecture1.pdf", "application/pdf", 12345, "abc", "k1"),
+            )
+            conn.execute(
+                """
+                INSERT INTO module_chunks (
+                    chunk_key, owner_id, course_id, topic_index, chunk_id, module_id, heading, content_text, module_hash, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                """,
+                ("ck-1", "moodle:vns.lpnu.ua:42", 202, 1, "c1", 55, "Intro", "Big-O notation basics", "h1",),
+            )
 
         _, cookies = _make_platform_cookie("boss@ucu.edu.ua", google_sub="sub-admin-1", fullname="Admin Boss")
         client = TestClient(app)
@@ -89,14 +116,29 @@ def test_admin_overview_users_courses_and_cache_clear(monkeypatch, tmp_path):
         ov = client.get("/api/admin/overview", cookies=cookies)
         assert ov.status_code == 200
         body = ov.json()
-        assert body["counts"]["users"] >= 1
-        assert body["counts"]["courses"] >= 1
+        assert body["counts"]["users"] == 2
+        assert body["counts"]["courses"] == 2
+        assert body["counts"]["materials"] == 1
         assert body["ai"]["server_gemini_key_configured"] is True
         assert "super-secret-studio-key-123456" not in ov.text
 
-        users = client.get("/api/admin/users?q=boss", cookies=cookies)
+        users = client.get("/api/admin/users?q=lpnu", cookies=cookies)
         assert users.status_code == 200
-        assert any(u["email"] == "boss@ucu.edu.ua" for u in users.json()["users"])
+        lpnu_users = users.json()["users"]
+        assert len(lpnu_users) == 1
+        assert lpnu_users[0]["auth_type"] == "Moodle"
+        assert "LPNU (vns.lpnu.ua)" in lpnu_users[0]["institutions"]
+
+        materials = client.get("/api/admin/materials?q=lecture1", cookies=cookies)
+        assert materials.status_code == 200
+        mats = materials.json()["materials"]
+        assert len(mats) == 1
+        assert mats[0]["filename"] == "lecture1.pdf"
+        assert mats[0]["chunks_count"] == 1
+
+        chunks = client.get("/api/admin/materials/stg-1/chunks", cookies=cookies)
+        assert chunks.status_code == 200
+        assert chunks.json()["chunks"][0]["content_text"] == "Big-O notation basics"
 
         courses = client.get("/api/admin/courses", cookies=cookies)
         assert courses.status_code == 200

@@ -1,9 +1,9 @@
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import sqlite3
 import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 
@@ -94,12 +94,17 @@ async def require_admin(request: Request) -> AdminIdentity:
     return identity
 
 
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    return bool(
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+            (table_name,),
+        ).fetchone()
+    )
+
+
 def _safe_table_count(conn: sqlite3.Connection, table_name: str) -> int:
-    row = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
-        (table_name,),
-    ).fetchone()
-    if not row:
+    if not _table_exists(conn, table_name):
         return 0
     return int(conn.execute(f"SELECT COUNT(*) FROM {table_name}").fetchone()[0])
 
@@ -118,6 +123,45 @@ def _staging_stats(staging_dir: str) -> Dict[str, int]:
             except OSError:
                 pass
     return {"files": files, "bytes": total_bytes}
+
+
+def _collect_all_owner_ids(conn: sqlite3.Connection) -> List[str]:
+    owners: set[str] = set()
+    for tbl in (
+        "platform_users",
+        "workspace_courses",
+        "learning_provider_settings",
+        "temp_staging",
+        "oral_defense_sessions",
+    ):
+        if _table_exists(conn, tbl):
+            for (oid,) in conn.execute(f"SELECT DISTINCT owner_id FROM {tbl} WHERE owner_id IS NOT NULL").fetchall():
+                if oid:
+                    owners.add(str(oid))
+    return sorted(owners)
+
+
+def _auth_type_for_owner(owner_id: str) -> str:
+    if owner_id.startswith("google:"):
+        return "Google"
+    if owner_id.startswith("moodle:"):
+        return "Moodle"
+    return "Гість"
+
+
+def _format_institution(authority: Optional[str], moodle_url: Optional[str], owner_id: str = "") -> str:
+    auth = (authority or "").strip().upper()
+    host = ""
+    if moodle_url:
+        parsed = urlparse(moodle_url.strip())
+        host = (parsed.netloc or parsed.path or "").split("/")[0].lower()
+    if not host and owner_id.startswith("moodle:"):
+        parts = owner_id.split(":")
+        if len(parts) >= 2:
+            host = parts[1].lower()
+    if auth and host:
+        return f"{auth} ({host})"
+    return auth or host or "—"
 
 
 @router.get("/overview")
@@ -139,16 +183,40 @@ async def get_admin_overview(admin: AdminIdentity = Depends(require_admin)) -> D
     else:
         ai_mode = "unconfigured"
 
+    institutions: List[Dict[str, Any]] = []
     with sqlite3.connect(store.db_path) as conn:
+        all_owners = _collect_all_owner_ids(conn)
         counts = {
-            "users": _safe_table_count(conn, "platform_users"),
+            "users": len(all_owners),
+            "google_users": _safe_table_count(conn, "platform_users"),
             "personal_ai_keys": _safe_table_count(conn, "learning_provider_settings"),
             "courses": _safe_table_count(conn, "workspace_courses"),
             "topics": _safe_table_count(conn, "topic_snapshots"),
             "topic_mixes": _safe_table_count(conn, "topic_mixes"),
+            "materials": _safe_table_count(conn, "temp_staging"),
+            "chunks": _safe_table_count(conn, "module_chunks"),
             "cached_assignments": _safe_table_count(conn, "cached_assignments"),
             "oral_defense_sessions": _safe_table_count(conn, "oral_defense_sessions"),
         }
+        if _table_exists(conn, "workspace_courses"):
+            rows = conn.execute(
+                """
+                SELECT authority, moodle_url, COUNT(*) AS courses_cnt, COUNT(DISTINCT owner_id) AS users_cnt
+                FROM workspace_courses
+                GROUP BY authority, moodle_url
+                ORDER BY courses_cnt DESC
+                """
+            ).fetchall()
+            for auth, murl, c_cnt, u_cnt in rows:
+                institutions.append(
+                    {
+                        "label": _format_institution(auth, murl),
+                        "authority": auth,
+                        "moodle_url": murl,
+                        "courses": int(c_cnt),
+                        "users": int(u_cnt),
+                    }
+                )
 
     return {
         "admin": {
@@ -173,73 +241,120 @@ async def get_admin_overview(admin: AdminIdentity = Depends(require_admin)) -> D
             "server_gemini_key_configured": has_studio,
         },
         "counts": counts,
+        "institutions": institutions,
     }
 
 
 @router.get("/users")
 async def list_admin_users(
-    limit: int = 100,
+    limit: int = 200,
     q: str = "",
     admin: AdminIdentity = Depends(require_admin),
 ) -> Dict[str, Any]:
     store = get_workspace_store()
     bounded_limit = max(1, min(limit, 500))
-    needle = f"%{q.strip().lower()}%"
+    needle = q.strip().lower()
 
     with sqlite3.connect(store.db_path) as conn:
         conn.row_factory = sqlite3.Row
-        has_provider_table = bool(
-            conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='learning_provider_settings'"
-            ).fetchone()
-        )
-        rows = conn.execute(
-            """
-            SELECT
-                u.owner_id,
-                u.email,
-                u.fullname,
-                u.linked_moodle_username,
-                u.linked_moodle_url,
-                u.last_paired_at,
-                u.created_at,
-                (SELECT COUNT(*) FROM workspace_courses c WHERE c.owner_id = u.owner_id) AS course_count
-            FROM platform_users u
-            WHERE (? = '%%'
-                OR LOWER(u.email) LIKE ?
-                OR LOWER(u.fullname) LIKE ?
-                OR LOWER(COALESCE(u.linked_moodle_username, '')) LIKE ?
-                OR LOWER(u.owner_id) LIKE ?)
-            ORDER BY COALESCE(u.last_paired_at, u.updated_at, u.created_at) DESC
-            LIMIT ?
-            """,
-            (needle, needle, needle, needle, needle, bounded_limit),
-        ).fetchall()
+        all_owners = _collect_all_owner_ids(conn)
 
-        provider_by_owner: Dict[str, str] = {}
-        if has_provider_table:
-            for prow in conn.execute("SELECT owner_id, model FROM learning_provider_settings").fetchall():
-                provider_by_owner[str(prow["owner_id"])] = str(prow["model"] or "")
+        platform_map: Dict[str, sqlite3.Row] = {}
+        if _table_exists(conn, "platform_users"):
+            for r in conn.execute("SELECT * FROM platform_users").fetchall():
+                platform_map[str(r["owner_id"])] = r
+
+        provider_map: Dict[str, str] = {}
+        if _table_exists(conn, "learning_provider_settings"):
+            for r in conn.execute("SELECT owner_id, model FROM learning_provider_settings").fetchall():
+                provider_map[str(r["owner_id"])] = str(r["model"] or "")
+
+        courses_map: Dict[str, Dict[str, Any]] = {}
+        if _table_exists(conn, "workspace_courses"):
+            for r in conn.execute(
+                """
+                SELECT owner_id, authority, moodle_url, COUNT(*) AS cnt, MAX(updated_at) AS last_upd
+                FROM workspace_courses
+                GROUP BY owner_id, authority, moodle_url
+                """
+            ).fetchall():
+                oid = str(r["owner_id"])
+                entry = courses_map.setdefault(oid, {"count": 0, "institutions": [], "last_upd": ""})
+                entry["count"] += int(r["cnt"] or 0)
+                inst = _format_institution(r["authority"], r["moodle_url"], oid)
+                if inst != "—" and inst not in entry["institutions"]:
+                    entry["institutions"].append(inst)
+                if (r["last_upd"] or "") > entry["last_upd"]:
+                    entry["last_upd"] = r["last_upd"] or ""
+
+        materials_map: Dict[str, Dict[str, Any]] = {}
+        if _table_exists(conn, "temp_staging"):
+            for r in conn.execute(
+                "SELECT owner_id, COUNT(*) AS cnt, MAX(created_at) AS last_at FROM temp_staging GROUP BY owner_id"
+            ).fetchall():
+                materials_map[str(r["owner_id"])] = {
+                    "count": int(r["cnt"] or 0),
+                    "last_at": r["last_at"] or "",
+                }
 
     users: List[Dict[str, Any]] = []
-    for row in rows:
-        owner_id = str(row["owner_id"])
-        personal_model = provider_by_owner.get(owner_id)
-        users.append(
-            {
-                "owner_id": owner_id,
-                "email": row["email"],
-                "fullname": row["fullname"],
-                "moodle_username": row["linked_moodle_username"],
-                "moodle_url": row["linked_moodle_url"],
-                "course_count": int(row["course_count"] or 0),
-                "has_personal_ai_key": owner_id in provider_by_owner,
-                "personal_ai_model": personal_model,
-                "last_paired_at": row["last_paired_at"],
-                "created_at": row["created_at"],
-            }
+    for owner_id in all_owners:
+        pu = platform_map.get(owner_id)
+        cinfo = courses_map.get(owner_id, {"count": 0, "institutions": [], "last_upd": ""})
+        minfo = materials_map.get(owner_id, {"count": 0, "last_at": ""})
+
+        institutions = list(cinfo["institutions"])
+        linked_url = pu["linked_moodle_url"] if pu else None
+        if not institutions:
+            fallback_inst = _format_institution(None, linked_url, owner_id)
+            if fallback_inst != "—":
+                institutions.append(fallback_inst)
+
+        email = pu["email"] if pu else ""
+        fullname = pu["fullname"] if pu else ""
+        moodle_username = pu["linked_moodle_username"] if pu else ""
+        last_activity = max(
+            [
+                (pu["last_paired_at"] or pu["updated_at"] or pu["created_at"]) if pu else "",
+                cinfo["last_upd"],
+                minfo["last_at"],
+            ]
         )
-    return {"users": users, "total": len(users)}
+
+        item = {
+            "owner_id": owner_id,
+            "auth_type": _auth_type_for_owner(owner_id),
+            "email": email,
+            "fullname": fullname,
+            "moodle_username": moodle_username,
+            "moodle_url": linked_url,
+            "institutions": institutions,
+            "course_count": cinfo["count"],
+            "materials_count": minfo["count"],
+            "has_personal_ai_key": owner_id in provider_map,
+            "personal_ai_model": provider_map.get(owner_id),
+            "last_paired_at": last_activity or None,
+            "created_at": pu["created_at"] if pu else None,
+        }
+
+        if needle:
+            haystack = " ".join(
+                [
+                    owner_id,
+                    email or "",
+                    fullname or "",
+                    moodle_username or "",
+                    " ".join(institutions),
+                    item["auth_type"],
+                ]
+            ).lower()
+            if needle not in haystack:
+                continue
+
+        users.append(item)
+
+    users.sort(key=lambda u: u.get("last_paired_at") or "", reverse=True)
+    return {"users": users[:bounded_limit], "total": len(users)}
 
 
 @router.get("/courses")
@@ -256,11 +371,17 @@ async def list_admin_courses(
             SELECT
                 c.course_id,
                 c.owner_id,
+                c.authority,
+                c.moodle_url,
                 c.title,
                 c.source_type,
                 c.updated_at,
-                (SELECT COUNT(*) FROM topic_snapshots t WHERE t.course_id = c.course_id AND t.owner_id = c.owner_id) AS topic_count
+                u.email AS owner_email,
+                u.fullname AS owner_name,
+                (SELECT COUNT(*) FROM topic_snapshots t WHERE t.course_id = c.course_id AND t.owner_id = c.owner_id) AS topic_count,
+                (SELECT COUNT(*) FROM temp_staging s WHERE s.course_id = c.course_id AND s.owner_id = c.owner_id) AS materials_count
             FROM workspace_courses c
+            LEFT JOIN platform_users u ON u.owner_id = c.owner_id
             ORDER BY c.updated_at DESC
             LIMIT ?
             """,
@@ -272,13 +393,134 @@ async def list_admin_courses(
             {
                 "course_id": int(r["course_id"]),
                 "owner_id": r["owner_id"],
+                "owner_label": r["owner_name"] or r["owner_email"] or r["owner_id"],
+                "institution": _format_institution(r["authority"], r["moodle_url"], r["owner_id"]),
                 "title": r["title"],
                 "source_type": r["source_type"],
                 "topic_count": int(r["topic_count"] or 0),
+                "materials_count": int(r["materials_count"] or 0),
                 "updated_at": r["updated_at"],
             }
             for r in rows
         ]
+    }
+
+
+@router.get("/materials")
+async def list_admin_materials(
+    limit: int = 100,
+    q: str = "",
+    admin: AdminIdentity = Depends(require_admin),
+) -> Dict[str, Any]:
+    store = get_workspace_store()
+    bounded_limit = max(1, min(limit, 500))
+    needle = f"%{q.strip().lower()}%"
+
+    with sqlite3.connect(store.db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        if not _table_exists(conn, "temp_staging"):
+            return {"materials": [], "total": 0}
+        rows = conn.execute(
+            """
+            SELECT
+                s.staging_id,
+                s.owner_id,
+                s.course_id,
+                s.module_id,
+                s.filename,
+                s.content_type,
+                s.size_bytes,
+                s.safety_status,
+                s.status,
+                s.created_at,
+                s.purged_at,
+                c.title AS course_title,
+                c.authority,
+                c.moodle_url,
+                u.email AS owner_email,
+                u.fullname AS owner_name,
+                (SELECT COUNT(*) FROM module_chunks m
+                 WHERE m.owner_id = s.owner_id AND m.course_id = s.course_id AND m.module_id = s.module_id) AS chunks_count
+            FROM temp_staging s
+            LEFT JOIN workspace_courses c ON c.owner_id = s.owner_id AND c.course_id = s.course_id
+            LEFT JOIN platform_users u ON u.owner_id = s.owner_id
+            WHERE (? = '%%'
+                OR LOWER(s.filename) LIKE ?
+                OR LOWER(COALESCE(c.title, '')) LIKE ?
+                OR LOWER(COALESCE(u.email, '')) LIKE ?
+                OR LOWER(COALESCE(u.fullname, '')) LIKE ?
+                OR LOWER(COALESCE(c.authority, '')) LIKE ?
+                OR LOWER(s.owner_id) LIKE ?)
+            ORDER BY s.created_at DESC
+            LIMIT ?
+            """,
+            (needle, needle, needle, needle, needle, needle, needle, bounded_limit),
+        ).fetchall()
+
+    materials = [
+        {
+            "staging_id": r["staging_id"],
+            "owner_id": r["owner_id"],
+            "owner_label": r["owner_name"] or r["owner_email"] or r["owner_id"],
+            "course_id": int(r["course_id"]),
+            "course_title": r["course_title"] or f"Course #{r['course_id']}",
+            "institution": _format_institution(r["authority"], r["moodle_url"], r["owner_id"]),
+            "module_id": int(r["module_id"] or 0),
+            "filename": r["filename"],
+            "content_type": r["content_type"],
+            "size_bytes": int(r["size_bytes"] or 0),
+            "safety_status": r["safety_status"],
+            "status": r["status"],
+            "purged": bool(r["purged_at"]),
+            "chunks_count": int(r["chunks_count"] or 0),
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+    return {"materials": materials, "total": len(materials)}
+
+
+@router.get("/materials/{staging_id}/chunks")
+async def get_material_chunks(
+    staging_id: str,
+    admin: AdminIdentity = Depends(require_admin),
+) -> Dict[str, Any]:
+    store = get_workspace_store()
+    with sqlite3.connect(store.db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        item = conn.execute(
+            "SELECT staging_id, owner_id, course_id, module_id, filename, content_type, size_bytes FROM temp_staging WHERE staging_id = ?",
+            (staging_id,),
+        ).fetchone()
+        if not item:
+            raise HTTPException(status_code=404, detail="Матеріал не знайдено.")
+        chunks = conn.execute(
+            """
+            SELECT chunk_id, heading, modname, content_text, safety_status, updated_at
+            FROM module_chunks
+            WHERE owner_id = ? AND course_id = ? AND module_id = ?
+            ORDER BY order_index ASC
+            LIMIT 50
+            """,
+            (item["owner_id"], item["course_id"], item["module_id"]),
+        ).fetchall()
+
+    return {
+        "staging_id": item["staging_id"],
+        "filename": item["filename"],
+        "content_type": item["content_type"],
+        "size_bytes": int(item["size_bytes"] or 0),
+        "chunks": [
+            {
+                "chunk_id": c["chunk_id"],
+                "heading": c["heading"],
+                "modname": c["modname"],
+                "content_text": c["content_text"],
+                "safety_status": c["safety_status"],
+                "updated_at": c["updated_at"],
+            }
+            for c in chunks
+        ],
     }
 
 
@@ -290,5 +532,6 @@ async def admin_test_moodle(admin: AdminIdentity = Depends(require_admin)):
 @router.post("/actions/clear-cache")
 async def admin_clear_cache(admin: AdminIdentity = Depends(require_admin)) -> Dict[str, Any]:
     cache = get_academic_cache()
-    cleared = cache.clear_all() if hasattr(cache, "clear_all") else 0
-    return {"status": "ok", "cleared_entries": cleared}
+    if hasattr(cache, "clear_all"):
+        cache.clear_all()
+    return {"status": "ok"}

@@ -1504,66 +1504,84 @@ class GoogleDriveMirrorService:
             fmt = "xlsx" if doc_kind == "spreadsheets" else "pdf"
             current = f"https://docs.google.com/{doc_kind}/d/{doc_id}/export?format={fmt}"
 
-        async with httpx.AsyncClient(follow_redirects=False, timeout=25.0) as dl_client:
+        transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0")
+        async with httpx.AsyncClient(follow_redirects=False, timeout=25.0, transport=transport) as dl_client:
             for _ in range(4):
                 current = await asyncio.to_thread(validate_public_download_url, current)
-                async with dl_client.stream("GET", current, headers={"User-Agent": "HustleArchiveBot/1.0"}) as res:
-                    if res.status_code in (301, 302, 303, 307, 308):
-                        loc = res.headers.get("location")
-                        if not loc:
-                            break
-                        current = urljoin(current, loc)
-                        continue
-                    if res.status_code in (401, 403):
-                        return {
-                            "kind": "bookmark",
-                            "markdown": f"# Protected / Auth-Required Link\n\n- **Original URL:** {url}\n- **HTTP Status:** {res.status_code}\n",
-                        }
-                    if res.status_code != 200:
-                        raise RuntimeError(f"Link fetch HTTP {res.status_code} for {url}")
-
-                    ctype = (res.headers.get("content-type") or "application/octet-stream").split(";", 1)[0].strip().lower()
-                    chunks: List[bytes] = []
-                    total = 0
-                    async for chunk in res.aiter_bytes(65536):
-                        total += len(chunk)
-                        if total > max_bytes:
+                try:
+                    async with dl_client.stream("GET", current, headers={"User-Agent": "HustleArchiveBot/1.0"}) as res:
+                        if res.status_code in (301, 302, 303, 307, 308):
+                            loc = res.headers.get("location")
+                            if not loc:
+                                break
+                            current = urljoin(current, loc)
+                            continue
+                        if res.status_code in (401, 403):
                             return {
                                 "kind": "bookmark",
-                                "markdown": f"# Oversized Link Skipped\n\n- **Original URL:** {url}\n- **Limit:** {max_bytes} bytes\n",
+                                "markdown": f"# Protected / Auth-Required Link\n\n- **Original URL:** {url}\n- **HTTP Status:** {res.status_code}\n",
                             }
-                        chunks.append(chunk)
-                    raw = b"".join(chunks)
+                        if res.status_code in (404, 410):
+                            return {
+                                "kind": "bookmark",
+                                "markdown": f"# Missing / Removed External Link\n\n- **Original URL:** {url}\n- **HTTP Status:** {res.status_code}\n",
+                            }
+                        if 400 <= res.status_code < 500:
+                            return {
+                                "kind": "bookmark",
+                                "markdown": f"# Unavailable External Link\n\n- **Original URL:** {url}\n- **HTTP Status:** {res.status_code}\n",
+                            }
+                        if res.status_code != 200:
+                            raise RuntimeError(f"Link fetch HTTP {res.status_code} for {url}")
 
-                    cd = res.headers.get("content-disposition") or ""
-                    fname_match = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', cd, re.IGNORECASE)
-                    fname = fname_match.group(1).strip() if fname_match else ""
-                    if not fname:
-                        path_name = os.path.basename(urlparse(current).path.rstrip("/"))
-                        fname = path_name or "linked_resource"
-                    if "." not in fname:
-                        ext = mimetypes.guess_extension(ctype) or (".html" if "html" in ctype else ".bin")
-                        fname += ext
+                        ctype = (res.headers.get("content-type") or "application/octet-stream").split(";", 1)[0].strip().lower()
+                        chunks: List[bytes] = []
+                        total = 0
+                        async for chunk in res.aiter_bytes(65536):
+                            total += len(chunk)
+                            if total > max_bytes:
+                                return {
+                                    "kind": "bookmark",
+                                    "markdown": f"# Oversized Link Skipped\n\n- **Original URL:** {url}\n- **Limit:** {max_bytes} bytes\n",
+                                }
+                            chunks.append(chunk)
+                        raw = b"".join(chunks)
 
-                    # Detect Moodle login wall HTML returned for unauthenticated moodle URLs
-                    if "html" in ctype and (b"/login/index.php" in raw[:8192] or b"MoodleSession" in raw[:8192]):
-                        return {
-                            "kind": "bookmark",
-                            "markdown": f"# Moodle Link (Requires Student Session)\n\n- **Original URL:** {url}\n",
-                        }
+                        cd = res.headers.get("content-disposition") or ""
+                        fname_match = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', cd, re.IGNORECASE)
+                        fname = fname_match.group(1).strip() if fname_match else ""
+                        if not fname:
+                            path_name = os.path.basename(urlparse(current).path.rstrip("/"))
+                            fname = path_name or "linked_resource"
+                        if "." not in fname:
+                            ext = mimetypes.guess_extension(ctype) or (".html" if "html" in ctype else ".bin")
+                            fname += ext
 
-                    extracted = ""
-                    try:
-                        extracted = await asyncio.to_thread(extract_text_from_upload, fname, raw)
-                    except Exception:
+                        # Detect Moodle login wall HTML returned for unauthenticated moodle URLs
+                        if "html" in ctype and (b"/login/index.php" in raw[:8192] or b"MoodleSession" in raw[:8192]):
+                            return {
+                                "kind": "bookmark",
+                                "markdown": f"# Moodle Link (Requires Student Session)\n\n- **Original URL:** {url}\n",
+                            }
+
                         extracted = ""
+                        try:
+                            extracted = await asyncio.to_thread(extract_text_from_upload, fname, raw)
+                        except Exception:
+                            extracted = ""
+                        return {
+                            "kind": "binary",
+                            "raw_bytes": raw,
+                            "filename": fname,
+                            "content_type": ctype,
+                            "extracted_text": extracted,
+                            "final_url": current,
+                        }
+                except httpx.HTTPError as exc:
+                    err_detail = str(exc).strip() or type(exc).__name__
                     return {
-                        "kind": "binary",
-                        "raw_bytes": raw,
-                        "filename": fname,
-                        "content_type": ctype,
-                        "extracted_text": extracted,
-                        "final_url": current,
+                        "kind": "bookmark",
+                        "markdown": f"# Unreachable External Link\n\n- **Original URL:** {url}\n- **Error:** {err_detail}\n",
                     }
 
         return {
@@ -1791,7 +1809,8 @@ class GoogleDriveMirrorService:
             )
 
         processed = 0
-        async with httpx.AsyncClient(timeout=30.0) as http:
+        drive_transport = httpx.AsyncHTTPTransport(local_address="0.0.0.0")
+        async with httpx.AsyncClient(timeout=30.0, transport=drive_transport) as http:
             for job in jobs:
                 jid = str(job["job_id"])
                 try:
@@ -1822,7 +1841,7 @@ class GoogleDriveMirrorService:
                                 "failed" if is_final else "pending",
                                 attempts,
                                 next_retry,
-                                str(exc)[:500],
+                                (str(exc).strip() or type(exc).__name__)[:500],
                                 _utc_iso(),
                                 jid,
                             ),

@@ -313,3 +313,60 @@ def test_admin_drive_endpoints_require_admin_and_encrypt_credentials(monkeypatch
         assert bf.json()["status"] == "ok"
     finally:
         get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_gdrive_unreachable_and_404_links_become_bookmarks_with_ipv4(monkeypatch, tmp_path):
+    db_file = tmp_path / "dead_links.db"
+    monkeypatch.setenv("WORKSPACE_DB_PATH", str(db_file))
+    monkeypatch.setenv("GDRIVE_ROOT_FOLDER_ID", "root_folder_1")
+    monkeypatch.setenv("GDRIVE_CLIENT_ID", "cid")
+    monkeypatch.setenv("GDRIVE_CLIENT_SECRET", "csec")
+    monkeypatch.setenv("GDRIVE_REFRESH_TOKEN", "rtok")
+    get_settings.cache_clear()
+
+    WorkspaceStore(db_path=str(db_file))
+    mirror = GoogleDriveMirrorService(db_path=str(db_file), spool_dir=str(tmp_path / "spool"))
+    fake = _FakeDriveServer()
+    seen_transports = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "93.184.216.34/missing" in url:
+            return httpx.Response(404, text="Not Found")
+        if "93.184.216.34/down" in url:
+            raise httpx.ConnectError("All connection attempts failed", request=request)
+        return fake.handler(request)
+
+    real_async_client = httpx.AsyncClient
+
+    def patched_client(**kw):
+        seen_transports.append(kw.get("transport"))
+        return real_async_client(transport=httpx.MockTransport(handler))
+
+    monkeypatch.setattr("app.services.gdrive_mirror.httpx.AsyncClient", patched_client)
+    try:
+        mirror.enqueue_url_download(
+            owner_id="google:u1",
+            course_id=5,
+            topic_index=1,
+            url="https://93.184.216.34/missing",
+            label="Missing Page",
+        )
+        mirror.enqueue_url_download(
+            owner_id="google:u1",
+            course_id=5,
+            topic_index=1,
+            url="https://93.184.216.34/down",
+            label="Dead Server",
+        )
+        did = await mirror.process_one_batch(limit=10)
+        assert did == 2
+        assert any(isinstance(t, httpx.AsyncHTTPTransport) for t in seen_transports)
+        assert any(b"Missing / Removed External Link" in f["bytes"] for f in fake.files.values())
+        assert any(b"Unreachable External Link" in f["bytes"] for f in fake.files.values())
+        with sqlite3.connect(db_file) as conn:
+            statuses = [r[0] for r in conn.execute("SELECT status FROM drive_sync_queue").fetchall()]
+        assert statuses == ["done", "done"]
+    finally:
+        get_settings.cache_clear()

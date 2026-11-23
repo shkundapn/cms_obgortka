@@ -1121,7 +1121,7 @@ async def admin_drive_save_config(
     cfg = mirror.get_runtime_config()
     folder_name = None
     if req.verify and cfg.is_ready:
-        async with httpx.AsyncClient(timeout=20.0) as http:
+        async with httpx.AsyncClient(timeout=20.0, transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0")) as http:
             token = await mirror._get_access_token(http, cfg)
             meta_res = await http.get(
                 f"{DRIVE_API_FILES}/{cfg.root_folder_id}",
@@ -1221,7 +1221,7 @@ async def admin_drive_oauth_callback(
     cfg = mirror.get_runtime_config()
     callback_uri = f"{settings.HUSTLE_PUBLIC_ORIGIN.rstrip('/')}/api/admin/drive/callback"
 
-    async with httpx.AsyncClient(timeout=20.0) as http:
+    async with httpx.AsyncClient(timeout=20.0, transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0")) as http:
         tok_res = await http.post(
             "https://oauth2.googleapis.com/token",
             data={

@@ -234,7 +234,7 @@ async def paper_workspace(request: Request, response: Response):
         '<script defer src="/hustle/dashboard-today.js?v=dc64ce8d"></script>'
         '<link rel="stylesheet" href="/hustle/moodle-picker.css">'
         '<script defer src="/hustle/moodle-picker.js?v=20261119-loading"></script>'
-        '<script defer src="paper-workspace.js?v=20261119-donkey-hunt"></script>'
+        '<script defer src="paper-workspace.js?v=20261123-grades-tab"></script>'
         '<script defer src="calendar-connected.js?v=69542340"></script>'
         '<link rel="stylesheet" href="/hustle/oral-defense.css?v=20261119-oral-setup">'
         '<link rel="stylesheet" href="/hustle/anki-dashboard.css?v=8dd88c40">'

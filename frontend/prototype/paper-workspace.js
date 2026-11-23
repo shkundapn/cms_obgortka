@@ -225,11 +225,11 @@
     }
     return true;
   }
-  const courseSections = {overview: 'Огляд', topics: 'Теми', practice: 'Практика', assignments: 'Дедлайни', manage: 'Параметри'};
+  const courseSections = {overview: 'Огляд', topics: 'Теми', practice: 'Практика', assignments: 'Дедлайни', grades: 'Оцінки', manage: 'Параметри'};
   const courseSubsections = {
     reading: ['topics', 'Тема'], topic: ['topics', 'Тема'], materials: ['topics', 'Матеріали'],
     cards: ['practice', 'Картки'], quizzes: ['practice', 'Самоперевірка'], exam: ['practice', 'До іспиту'],
-    submissions: ['assignments', 'Здачі'], grades: ['assignments', 'Оцінки'],
+    submissions: ['assignments', 'Здачі'],
   };
   let renderedTrail = '';
   function renderTrail(items, useHeading = true) {

@@ -384,9 +384,8 @@
   function deadlinesView(course) {
     const now = Date.now();
     const list = tasks(course?.id).sort((a, b) => deadlineTimeOrder(a, b, now));
-    const records = course ? `<a class="secondary" href="#course/${course.id}/submissions">Статус у Moodle →</a>` : '';
     const rows = deadlineList(list, !course);
-    const header = course ? H.workspace.courseHeader(course, 'assignments') + `<div class="paper-deadline-actions">${records}</div>` : heading('Дедлайни', rewards?.marker('deadline', 'reward-donkey--scene'));
+    const header = course ? H.workspace.courseHeader(course, 'assignments') : heading('Дедлайни', rewards?.marker('deadline', 'reward-donkey--scene'));
     return header + (H.workspace.notice() || '') +
       '<section class="dash-panel deadline-queue">' + (rows || '<p class="agenda-empty">Найближчих дедлайнів немає.</p>') + '</section>';
   }

@@ -42,13 +42,35 @@
     if (!acadTracker) target.innerHTML='<p role="status">Завантажуємо…</p>';
     try {
       if(section==='grades') {
+        const renderGrades = data => {
+          const rowClass=t=>t==='course'?'grade-row-total':t==='category'?'grade-row-category':'';
+          const rowBadge=t=>t==='course'?'<span class="grade-badge grade-badge-total">Підсумок</span>':t==='category'?'<span class="grade-badge grade-badge-cat">Категорія</span>':'';
+          const toolbarHtml='<div class="collection-toolbar" style="justify-content:flex-end;margin-bottom:.75rem;"><button type="button" class="text-button" data-grades-refresh>Оновити з Moodle ↻</button></div>';
+          const cardsHtml=(data.courses||[]).map(course=>`<section class="topic-card grade-card">${!courseId?`<h2>${esc(course.course_fullname)}</h2>`:''}${course.grade_items.length?`<div class="table-scroll"><table class="grade-table"><thead><tr><th scope="col">Робота</th><th scope="col">Оцінка</th><th scope="col">Відгук</th></tr></thead><tbody>${course.grade_items.map(item=>`<tr class="${rowClass(item.itemtype)}"><th scope="row">${rowBadge(item.itemtype)}<span>${esc(item.itemname==='Course Total'?'Підсумок курсу':item.itemname)}</span></th><td>${esc(item.gradeformatted??'—')} ${item.percentageformatted?`<small>${esc(item.percentageformatted)}</small>`:''}</td><td>${item.feedback?esc(UI.plain(item.feedback)):'—'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Оцінок поки немає.</p>'}</section>`).join('') || '<p>Оцінок поки немає.</p>';
+          target.innerHTML=toolbarHtml+cardsHtml;
+          target.querySelector('[data-grades-refresh]')?.addEventListener('click',()=>academic(target,courseId,profile,section,true));
+        };
         const data=await UI.api('/api/grades'+queryStr);if(!target.isConnected||reqId!==academicReq)return;
-        const rowClass=t=>t==='course'?'grade-row-total':t==='category'?'grade-row-category':'';
-        const rowBadge=t=>t==='course'?'<span class="grade-badge grade-badge-total">Підсумок</span>':t==='category'?'<span class="grade-badge grade-badge-cat">Категорія</span>':'';
-        const toolbarHtml='<div class="collection-toolbar" style="justify-content:flex-end;margin-bottom:.75rem;"><button type="button" class="text-button" data-grades-refresh>Оновити з Moodle ↻</button></div>';
-        const cardsHtml=(data.courses||[]).map(course=>`<section class="topic-card grade-card">${!courseId?`<h2>${esc(course.course_fullname)}</h2>`:''}${course.grade_items.length?`<div class="table-scroll"><table class="grade-table"><thead><tr><th scope="col">Робота</th><th scope="col">Оцінка</th><th scope="col">Відгук</th></tr></thead><tbody>${course.grade_items.map(item=>`<tr class="${rowClass(item.itemtype)}"><th scope="row">${rowBadge(item.itemtype)}<span>${esc(item.itemname==='Course Total'?'Підсумок курсу':item.itemname)}</span></th><td>${esc(item.gradeformatted??'—')} ${item.percentageformatted?`<small>${esc(item.percentageformatted)}</small>`:''}</td><td>${item.feedback?esc(UI.plain(item.feedback)):'—'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Оцінок поки немає.</p>'}</section>`).join('') || '<p>Оцінок поки немає.</p>';
-        target.innerHTML=toolbarHtml+cardsHtml;
-        target.querySelector('[data-grades-refresh]')?.addEventListener('click',()=>academic(target,courseId,profile,section,true));
+        renderGrades(data);
+        const cacheKey = String(courseId || 'all');
+        const refreshedMap = window.__hustleGradeRefreshedAt || (window.__hustleGradeRefreshedAt = {});
+        const hasModItems = (data.courses || []).some(c => (c.grade_items || []).some(it => it.itemtype === 'mod'));
+        const isStale = !refreshedMap[cacheKey] || (Date.now() - refreshedMap[cacheKey] > 60000);
+        if (forceRefresh) {
+          refreshedMap[cacheKey] = Date.now();
+        } else if (!hasModItems || isStale) {
+          refreshedMap[cacheKey] = Date.now();
+          const refreshParams = new URLSearchParams();
+          if (courseId) refreshParams.set('course_id', courseId);
+          refreshParams.set('refresh', 'true');
+          UI.api('/api/grades?' + refreshParams.toString(), { _silent: true })
+            .then(fresh => {
+              if (target.isConnected && reqId === academicReq && fresh && Array.isArray(fresh.courses)) {
+                renderGrades(fresh);
+              }
+            })
+            .catch(() => {});
+        }
       } else {
         const data=await UI.api('/api/assignments'+queryStr);if(!target.isConnected||reqId!==academicReq)return;
         const items=data.assignments||[], now=Date.now()/1000;

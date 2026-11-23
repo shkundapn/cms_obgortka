@@ -84,7 +84,7 @@
       }
     }catch(err){if(target.isConnected&&reqId===academicReq)target.innerHTML=`<div role="alert" class="live-error">${esc(err.message)} <button class="text-button" data-academic-retry>Повторити</button><a class="text-button" href="connect.html">Перепідключити LMS</a></div>`;target.querySelector('[data-academic-retry]')?.addEventListener('click',()=>academic(target,courseId,profile,section,true));}
   }
-  function activity(value) {return `<nav class="segment-control" aria-label="Активність курсу"><a href="${UI.courseLink(value.course.course_id,'assignments')}" ${UI.route().section!=='grades'?'aria-current="page"':''}>Дедлайни</a><a href="${UI.courseLink(value.course.course_id,'grades')}" ${UI.route().section==='grades'?'aria-current="page"':''}>Оцінки</a></nav><div id="academic-content"></div>`;}
+  function activity() {return '<div id="academic-content"></div>';}
   async function events(target) {
     try{const list=await UI.api('/api/workspace/events');if(!target.isConnected)return;const types={'workspace.synced':'Матеріали синхронізовано','topic.update_available':'Зміни в матеріалах','mix.ready':'Конспект готовий'};
       target.innerHTML=list.filter(e=>e.type!=='system.connected').slice().reverse().slice(0,12).map(e=>`<div class="event-row"><span>${esc(types[e.type]||e.title)}</span><small>${esc(UI.date(e.timestamp,true))}</small>${e.data?.course_id?`<a class="text-button" href="#course/${Number(e.data.course_id)}">До курсу →</a>`:''}</div>`).join('')||'<p class="muted">Оновлень поки немає.</p>';

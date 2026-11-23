@@ -698,10 +698,35 @@ class MoodleClient:
         }
 
         try:
-            async with httpx.AsyncClient(timeout=self.settings.MOODLE_REQUEST_TIMEOUT) as client:
+            async with httpx.AsyncClient(timeout=self.settings.MOODLE_REQUEST_TIMEOUT, follow_redirects=False) as client:
                 res = await client.post(endpoint, json=payload, headers=headers)
         except httpx.RequestError as exc:
             raise MoodleConnectionError(f"Error reaching Moodle AJAX endpoint: {exc}")
+
+        if res.status_code in (301, 302, 303, 307, 308):
+            loc = res.headers.get("location", "")
+            if self._is_login_redirect(loc):
+                raise MoodleAuthError("Сесія Moodle завершилася. Перепідключи LMS.", error_code="invalid_cookie")
+            raise MoodleAuthError(f"Moodle AJAX redirected ({res.status_code})", error_code="upstream_blocked")
+
+        if res.status_code == 403 or res.headers.get("cf-mitigated"):
+            raise MoodleAuthError(
+                "Moodle або Cloudflare заблокував запит із сервера (HTTP 403).",
+                error_code="upstream_blocked",
+            )
+
+        if self._looks_like_login_html(res.text):
+            raise MoodleAuthError("Сесія Moodle завершилася. Перепідключи LMS.", error_code="invalid_cookie")
+
+        low_text = (res.text or "")[:1024].lower()
+        if "just a moment..." in low_text or "cf-challenge" in low_text or "_cf_chl" in low_text:
+            raise MoodleAuthError(
+                "Cloudflare заблокував запит до Moodle із сервера.",
+                error_code="upstream_blocked",
+            )
+
+        if res.status_code >= 400:
+            raise MoodleConnectionError(f"Moodle AJAX returned HTTP {res.status_code}")
 
         try:
             data = res.json()
@@ -1929,6 +1954,8 @@ class MoodleClient:
                 rows = table.find_all("tr")
 
             for tr in rows:
+                if tr.parent and tr.parent.tag == "thead":
+                    continue
                 row_classes = " ".join(tr.classes).lower()
                 if "spacer" in row_classes:
                     continue
@@ -1944,22 +1971,23 @@ class MoodleClient:
                 feedback_str = ""
 
                 for cell in cells:
-                    c_cls = " ".join(cell.classes).lower()
+                    c_cls_set = {c.lower() for c in cell.classes}
+                    c_cls = " ".join(c_cls_set)
                     txt = _cell_text(cell)
-                    if "column-itemname" in c_cls or (cell.tag == "th" and not item_name):
+                    if "column-itemname" in c_cls or "item" in c_cls_set or (cell.tag == "th" and not item_name):
                         item_name = txt
-                    elif "column-grade" in c_cls:
+                    elif "column-grade" in c_cls or "grade" in c_cls_set:
                         grade_str = txt
-                    elif "column-range" in c_cls:
+                    elif "column-range" in c_cls or "range" in c_cls_set:
                         range_str = txt
-                    elif "column-percentage" in c_cls:
+                    elif "column-percentage" in c_cls or "percentage" in c_cls_set:
                         pct_str = txt
-                    elif "column-feedback" in c_cls:
+                    elif "column-feedback" in c_cls or "feedback" in c_cls_set:
                         feedback_str = txt
 
                 if not item_name and cells[0].tag == "th":
                     item_name = _cell_text(cells[0])
-                if not item_name or item_name.lower() in ("grade item", "елемент оцінювання"):
+                if not item_name or item_name.lower() in ("grade item", "елемент оцінювання", "назва елементу"):
                     continue
 
                 if grade_str:
@@ -1985,7 +2013,7 @@ class MoodleClient:
                     )
                 )
 
-                if not is_course_total and not grade_str and not pct_str and not range_str:
+                if not is_course_total and not grade_str and not pct_str and not range_str and not feedback_str:
                     continue
 
                 grademin = None
@@ -2168,6 +2196,7 @@ class MoodleClient:
         user_id: int,
         auth_type: str = "token",
         sesskey: Optional[str] = None,
+        http_client: Optional[httpx.AsyncClient] = None,
     ) -> Dict[str, Any]:
         """Retrieve user grades via AJAX, HTML /grade/report/user/index.php fallback (cookie), or REST WS (token)."""
         from app.services.academic_cache import get_academic_cache
@@ -2187,11 +2216,12 @@ class MoodleClient:
                     )
                     if isinstance(res, dict) and res.get("usergrades"):
                         return res
-                except MoodleAuthError as exc:
-                    if exc.error_code == "upstream_blocked":
-                        raise
+                except MoodleAuthError:
+                    raise
                 except MoodleAPIError:
                     acache.mark_grade_ajax_disabled(self.base_url)
+                except MoodleConnectionError:
+                    pass
                 except Exception:
                     pass
 
@@ -2202,12 +2232,12 @@ class MoodleClient:
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             }
             try:
-                async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False) as client:
+                if http_client is not None:
                     res_html = None
                     for _ in range(5):
                         if not self._is_same_moodle_origin(current_url):
                             break
-                        res_html = await client.get(current_url, headers=headers)
+                        res_html = await http_client.get(current_url, headers=headers)
                         if res_html.status_code in (301, 302, 303, 307, 308):
                             loc = res_html.headers.get("location", "")
                             if not loc or self._is_login_redirect(loc):
@@ -2218,6 +2248,23 @@ class MoodleClient:
                             current_url = urljoin(current_url, loc)
                             continue
                         break
+                else:
+                    async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False) as client:
+                        res_html = None
+                        for _ in range(5):
+                            if not self._is_same_moodle_origin(current_url):
+                                break
+                            res_html = await client.get(current_url, headers=headers)
+                            if res_html.status_code in (301, 302, 303, 307, 308):
+                                loc = res_html.headers.get("location", "")
+                                if not loc or self._is_login_redirect(loc):
+                                    raise MoodleAuthError(
+                                        "Сесія Moodle завершилася. Перепідключи LMS.",
+                                        error_code="invalid_cookie",
+                                    )
+                                current_url = urljoin(current_url, loc)
+                                continue
+                            break
             except (MoodleAuthError, MoodleConnectionError):
                 raise
             except Exception as exc:

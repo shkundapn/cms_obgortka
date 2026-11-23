@@ -2084,3 +2084,98 @@ def test_grades_blocked_by_cloudflare_raises_502_and_is_not_cached(isolated_stor
     assert ok_res.json()["courses"][0]["grade_items"][0]["gradeformatted"] == "88.00"
 
 
+def test_grades_empty_not_cached_cf_ajax_detected_and_sqlite_fallback(isolated_store, monkeypatch):
+    """Empty grade fetch is never poisoned in RAM cache; course_id skips get_user_courses; SQLite cached_grades serves fallback on 502 unless refresh=true."""
+    import httpx
+
+    state = {"phase": "empty", "courses_calls": 0, "grades_ajax_calls": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/my/":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/html"},
+                content=b'<html><script>M.cfg={"sesskey":"sGR1","userId":26087};</script><span class="usertext">Olena Test</span></html>',
+            )
+        if path == "/lib/ajax/service.php":
+            info = request.url.params.get("info", "")
+            if "courses" in info:
+                state["courses_calls"] += 1
+                return httpx.Response(200, json=[{"error": False, "data": {"courses": []}}])
+            if info == "gradereport_user_get_grade_items":
+                state["grades_ajax_calls"] += 1
+                if state["phase"] == "cf_block":
+                    return httpx.Response(
+                        200,
+                        headers={"Content-Type": "text/html"},
+                        content=b"<!DOCTYPE html><html><head><title>Just a moment...</title></head></html>",
+                    )
+                if state["phase"] == "empty":
+                    return httpx.Response(200, json=[{"error": False, "data": {"usergrades": [{"courseid": 9500, "gradeitems": []}]}}])
+                return httpx.Response(
+                    200,
+                    json=[
+                        {
+                            "error": False,
+                            "data": {
+                                "usergrades": [
+                                    {
+                                        "courseid": 9500,
+                                        "gradeitems": [
+                                            {"id": 1, "itemname": "Lab 1", "itemtype": "mod", "gradeformatted": "89.00"}
+                                        ],
+                                    }
+                                ]
+                            },
+                        }
+                    ],
+                )
+        if path == "/grade/report/user/index.php":
+            if state["phase"] == "cf_block":
+                return httpx.Response(403, headers={"cf-mitigated": "challenge"}, content=b"Blocked")
+            return httpx.Response(200, headers={"Content-Type": "text/html"}, content=b"<html><body>No table</body></html>")
+        return httpx.Response(404)
+
+    mock_transport = httpx.MockTransport(handler)
+    orig_async_client = httpx.AsyncClient
+
+    class PatchedAsyncClient(orig_async_client):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = mock_transport
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", PatchedAsyncClient)
+
+    client = TestClient(app)
+    assert client.post("/api/auth/extension-pair", json={"moodle_url": "https://learn.ucu.edu.ua", "cookie": "c_gr"}).status_code == 200
+
+    # Clear courses cache from pairing/prefetch so we verify ?course_id=9500 skips get_user_courses
+    from app.services.academic_cache import get_academic_cache
+    get_academic_cache().clear_all()
+    state["courses_calls"] = 0
+
+    # 1. Empty response must NOT be cached
+    empty_res = client.get("/api/grades?course_id=9500")
+    assert empty_res.status_code == 200
+    assert empty_res.json()["courses"][0]["grade_items"] == []
+    assert state["courses_calls"] == 0
+
+    # 2. Immediate retry sees real grade (not stuck returning [] for 5 minutes)
+    state["phase"] = "ok"
+    ok_res = client.get("/api/grades?course_id=9500")
+    assert ok_res.status_code == 200
+    assert ok_res.json()["courses"][0]["grade_items"][0]["gradeformatted"] == "89.00"
+
+    # 3. Cloudflare "Just a moment..." on AJAX triggers 502 on refresh=true, or SQLite fallback when refresh=false
+    get_academic_cache().clear_all()
+    state["phase"] = "cf_block"
+    fallback_res = client.get("/api/grades?course_id=9500")
+    assert fallback_res.status_code == 200
+    assert fallback_res.json()["courses"][0]["grade_items"][0]["gradeformatted"] == "89.00"
+
+    refresh_blocked = client.get("/api/grades?course_id=9500&refresh=true")
+    assert refresh_blocked.status_code == 502
+
+
+

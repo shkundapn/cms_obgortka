@@ -23,12 +23,17 @@
       if(values.some(job=>['debouncing','running'].includes(job.status)))jobTimer=setTimeout(()=>jobs(target,epoch),5000);
     }catch{if(target.isConnected)target.innerHTML='<p class="muted">Стан генерації недоступний.</p>';}
   }
-  async function academic(target,courseId,profile,section='assignments') {
+  let academicReq = 0;
+  async function academic(target,courseId,profile,section='assignments',forceRefresh=false) {
     if(!target)return;
+    const reqId = ++academicReq;
     if(courseId&&bundle?.course.source_type==='manual_upload'&&String(bundle.course.course_id)===String(courseId)){target.innerHTML='<section class="space-empty"><p>Цей курс створено з власних матеріалів.</p><a class="secondary" href="'+UI.courseLink(courseId,'overview')+'">До тем курсу →</a></section>';return;}
     if(section==='assignments'&&window.HustleSpace)return HustleSpace.deadlines(target,courseId,profile);
     if(!profile.moodle_paired){target.innerHTML='<section class="connected-empty"><h2>Підключи Moodle</h2><a class="primary" href="connect.html">Підключити LMS →</a></section>';return;}
-    const selected=courseId?`?course_id=${encodeURIComponent(courseId)}`:'';
+    const params=new URLSearchParams();
+    if(courseId)params.set('course_id',courseId);
+    if(forceRefresh)params.set('refresh','true');
+    const queryStr=params.toString()?`?${params.toString()}`:'';
     const acadTracker = window.HustleProgress?.mount(target, {
       title: section === 'grades' ? 'Завантажуємо оцінки з Moodle…' : 'Завантажуємо дедлайни з Moodle…',
       expectedSec: 5,
@@ -37,12 +42,15 @@
     if (!acadTracker) target.innerHTML='<p role="status">Завантажуємо…</p>';
     try {
       if(section==='grades') {
-        const data=await UI.api('/api/grades'+selected);if(!target.isConnected)return;
+        const data=await UI.api('/api/grades'+queryStr);if(!target.isConnected||reqId!==academicReq)return;
         const rowClass=t=>t==='course'?'grade-row-total':t==='category'?'grade-row-category':'';
         const rowBadge=t=>t==='course'?'<span class="grade-badge grade-badge-total">Підсумок</span>':t==='category'?'<span class="grade-badge grade-badge-cat">Категорія</span>':'';
-        target.innerHTML=(data.courses||[]).map(course=>`<section class="topic-card grade-card">${!courseId?`<h2>${esc(course.course_fullname)}</h2>`:''}${course.grade_items.length?`<div class="table-scroll"><table class="grade-table"><thead><tr><th scope="col">Робота</th><th scope="col">Оцінка</th><th scope="col">Відгук</th></tr></thead><tbody>${course.grade_items.map(item=>`<tr class="${rowClass(item.itemtype)}"><th scope="row">${rowBadge(item.itemtype)}<span>${esc(item.itemname==='Course Total'?'Підсумок курсу':item.itemname)}</span></th><td>${esc(item.gradeformatted??'—')} ${item.percentageformatted?`<small>${esc(item.percentageformatted)}</small>`:''}</td><td>${item.feedback?esc(UI.plain(item.feedback)):'—'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Оцінок поки немає.</p>'}</section>`).join('') || '<p>Оцінок поки немає.</p>';
+        const toolbarHtml='<div class="collection-toolbar" style="justify-content:flex-end;margin-bottom:.75rem;"><button type="button" class="text-button" data-grades-refresh>Оновити з Moodle ↻</button></div>';
+        const cardsHtml=(data.courses||[]).map(course=>`<section class="topic-card grade-card">${!courseId?`<h2>${esc(course.course_fullname)}</h2>`:''}${course.grade_items.length?`<div class="table-scroll"><table class="grade-table"><thead><tr><th scope="col">Робота</th><th scope="col">Оцінка</th><th scope="col">Відгук</th></tr></thead><tbody>${course.grade_items.map(item=>`<tr class="${rowClass(item.itemtype)}"><th scope="row">${rowBadge(item.itemtype)}<span>${esc(item.itemname==='Course Total'?'Підсумок курсу':item.itemname)}</span></th><td>${esc(item.gradeformatted??'—')} ${item.percentageformatted?`<small>${esc(item.percentageformatted)}</small>`:''}</td><td>${item.feedback?esc(UI.plain(item.feedback)):'—'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="muted">Оцінок поки немає.</p>'}</section>`).join('') || '<p>Оцінок поки немає.</p>';
+        target.innerHTML=toolbarHtml+cardsHtml;
+        target.querySelector('[data-grades-refresh]')?.addEventListener('click',()=>academic(target,courseId,profile,section,true));
       } else {
-        const data=await UI.api('/api/assignments'+selected);if(!target.isConnected)return;
+        const data=await UI.api('/api/assignments'+queryStr);if(!target.isConnected||reqId!==academicReq)return;
         const items=data.assignments||[], now=Date.now()/1000;
         const links=items.map(item=>[item.course_id,item.course_name]);const courseOptions=[...new Map(links)];
         target.innerHTML=`<div class="collection-toolbar"><label class="compact-select">Термін<select data-deadline-period><option value="upcoming">Майбутні</option><option value="all">Усі</option><option value="past">Минулі</option></select></label>${!courseId?`<label class="compact-select">Курс<select data-deadline-course><option value="">Усі курси</option>${courseOptions.map(([id,name])=>`<option value="${id}">${esc(name)}</option>`).join('')}</select></label>`:''}</div><div class="deadline-list">${items.map(item=>{
@@ -52,7 +60,7 @@
         const filter=()=>{const period=target.querySelector('[data-deadline-period]').value,course=target.querySelector('[data-deadline-course]')?.value;const rows=[...target.querySelectorAll('[data-deadline]')];rows.forEach(row=>row.hidden=(period==='upcoming'&&row.dataset.past==='true')||(period==='past'&&row.dataset.past==='false')||!!course&&row.dataset.course!==course);target.querySelector('[data-deadline-empty]').hidden=rows.some(row=>!row.hidden);};
         target.addEventListener('change',filter);filter();
       }
-    }catch(err){if(target.isConnected)target.innerHTML=`<div role="alert" class="live-error">${esc(err.message)} <button class="text-button" data-academic-retry>Повторити</button><a class="text-button" href="connect.html">Перепідключити LMS</a></div>`;target.querySelector('[data-academic-retry]')?.addEventListener('click',()=>academic(target,courseId,profile,section));}
+    }catch(err){if(target.isConnected&&reqId===academicReq)target.innerHTML=`<div role="alert" class="live-error">${esc(err.message)} <button class="text-button" data-academic-retry>Повторити</button><a class="text-button" href="connect.html">Перепідключити LMS</a></div>`;target.querySelector('[data-academic-retry]')?.addEventListener('click',()=>academic(target,courseId,profile,section,true));}
   }
   function activity(value) {return `<nav class="segment-control" aria-label="Активність курсу"><a href="${UI.courseLink(value.course.course_id,'assignments')}" ${UI.route().section!=='grades'?'aria-current="page"':''}>Дедлайни</a><a href="${UI.courseLink(value.course.course_id,'grades')}" ${UI.route().section==='grades'?'aria-current="page"':''}>Оцінки</a></nav><div id="academic-content"></div>`;}
   async function events(target) {

@@ -23,6 +23,11 @@
   };
 let refreshPromise = null;
 function extensionCall(type, extra = {}, timeoutMs = 1500) {
+ try {
+  if (typeof window !== 'undefined' && window.parent && window.parent !== window && window.parent.location?.origin === location.origin && window.parent.UI?.extensionCall) {
+   return window.parent.UI.extensionCall(type, extra, timeoutMs);
+  }
+ } catch {}
  return new Promise(resolve => {
   if (typeof window === 'undefined' || !window.postMessage) { resolve(null); return; }
   const id = (crypto?.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random()));
@@ -72,6 +77,7 @@ async fallbackViaExtension(path) {
   const courseId = q?.get('course_id') ? Number(q.get('course_id')) : null;
   const res = await extensionCall('MOODLE_GRADES', { courseId }, 30000);
   if (res?.success) return { courses: res.courses || [] };
+  if (res && res.needsLogin) throw new Error(res.error || 'Увійди в Moodle у браузері та натисни «Повторити».');
  }
  const checkMatch = raw.match(/^\/api\/workspace\/courses\/(\d+)\/check-updates/);
  if (checkMatch) {

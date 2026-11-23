@@ -648,6 +648,7 @@ async function fetchGradesViaBrowser(moodleOrigin, portalUrl, courseId = null) {
   }
 
   const payloadCourses = [];
+  let sawLoginRedirect = false;
   let cursor = 0;
   const workers = Array.from({ length: Math.min(4, Math.max(1, targets.length)) }, async () => {
     while (cursor < targets.length) {
@@ -670,13 +671,32 @@ async function fetchGradesViaBrowser(moodleOrigin, portalUrl, courseId = null) {
       try {
         const gRes = await fetch(`${moodleOrigin}/grade/report/user/index.php?id=${cid}`, { credentials: 'include' });
         const gHtml = await gRes.text().catch(() => '');
+        const isLogin = (gRes.url && gRes.url.includes('/login/')) ||
+          (gHtml.includes('name="username"') && gHtml.includes('name="password"')) ||
+          gHtml.includes('name="logintoken"');
+        if (isLogin) {
+          sawLoginRedirect = true;
+          continue;
+        }
         if (gRes.ok && gHtml) {
-          payloadCourses.push({ course_id: cid, course_fullname: c.fullname || `Course #${cid}`, report_html: gHtml.slice(0, 600000) });
+          let resolvedName = c.fullname;
+          if (!resolvedName || resolvedName === `Course #${cid}`) {
+            const titleM = gHtml.match(/<title[^>]*>([^<]+)<\/title>/i);
+            if (titleM) resolvedName = stripHtmlText(titleM[1]).split(':')[0].trim() || resolvedName;
+          }
+          payloadCourses.push({ course_id: cid, course_fullname: resolvedName || `Course #${cid}`, report_html: gHtml.slice(0, 600000) });
         }
       } catch {}
     }
   });
   await Promise.all(workers);
+
+  if (!payloadCourses.length) {
+    if (sawLoginRedirect) {
+      return { success: false, status: 401, needsLogin: true, error: 'Сесія Moodle завершилася. Увійди в Moodle у браузері.' };
+    }
+    return { success: false, error: 'Не вдалося завантажити сторінку оцінок із Moodle.' };
+  }
 
   const res = await fetch(`${portalUrl}/api/grades/from-browser`, {
     method: 'POST',

@@ -462,9 +462,49 @@ async function syncCourseViaBrowser(moodleOrigin, portalUrl, courseId, courseTit
   return { success: true, data };
 }
 
+async function moodleFetch(moodleOrigin, url, init = {}) {
+  let res = await fetch(url, { credentials: 'include', ...init });
+  let text = '';
+  if (typeof res.text === 'function') {
+    text = await res.text().catch(() => '');
+  } else if (typeof res.json === 'function') {
+    try { text = JSON.stringify(await res.json()); } catch { text = ''; }
+  }
+  let finalUrl = res.url || url;
+  if ((res.status === 403 || text.includes('Just a moment')) && chrome.tabs?.query && chrome.scripting?.executeScript) {
+    try {
+      const tabs = await chrome.tabs.query({ url: `${moodleOrigin}/*` });
+      if (tabs && tabs.length) {
+        const execRes = await chrome.scripting.executeScript({
+          target: { tabId: tabs[0].id },
+          func: async (targetUrl, fetchInit) => {
+            const r = await fetch(targetUrl, { credentials: 'include', ...fetchInit });
+            return { ok: r.ok, status: r.status, url: r.url, text: await r.text() };
+          },
+          args: [url, init],
+        });
+        const out = execRes?.[0]?.result;
+        if (out) {
+          return { ok: Boolean(out.ok), status: Number(out.status || 0), url: out.url || url, text: String(out.text || '') };
+        }
+      }
+    } catch {}
+  }
+  return { ok: res.ok, status: res.status, url: finalUrl, text };
+}
+
 async function getMoodleContext(moodleOrigin) {
-  const myRes = await fetch(`${moodleOrigin}/my/`, { credentials: 'include' });
-  const myHtml = await myRes.text().catch(() => '');
+  const myRes = await moodleFetch(moodleOrigin, `${moodleOrigin}/my/`);
+  const myHtml = myRes.text || '';
+  const isCf = myRes.status === 403 || myHtml.includes('Just a moment') || myHtml.includes('cf-challenge');
+  if (isCf) {
+    return {
+      ok: false,
+      status: 403,
+      needsLogin: false,
+      error: 'Відкрий вкладку Moodle у браузері (щоб пройти перевірку Cloudflare) та натисни «Повторити».',
+    };
+  }
   const isLogin = (myRes.url && myRes.url.includes('/login/')) ||
     (myHtml.includes('name="username"') && myHtml.includes('name="password"'));
   if (!myRes.ok || isLogin || !myHtml) {
@@ -485,17 +525,18 @@ async function getMoodleContext(moodleOrigin) {
 
 async function callMoodleAjax(moodleOrigin, sesskey, methodname, args) {
   if (!sesskey) return null;
-  const res = await fetch(
+  const res = await moodleFetch(
+    moodleOrigin,
     `${moodleOrigin}/lib/ajax/service.php?sesskey=${encodeURIComponent(sesskey)}&info=${encodeURIComponent(methodname)}`,
     {
       method: 'POST',
-      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify([{ index: 0, methodname, args }]),
     }
   );
   if (!res.ok) return null;
-  const payload = await res.json().catch(() => null);
+  let payload = null;
+  try { payload = JSON.parse(res.text); } catch { payload = null; }
   if (Array.isArray(payload) && payload[0] && !payload[0].error) {
     return payload[0].data;
   }
@@ -669,8 +710,8 @@ async function fetchGradesViaBrowser(moodleOrigin, portalUrl, courseId = null) {
         continue;
       }
       try {
-        const gRes = await fetch(`${moodleOrigin}/grade/report/user/index.php?id=${cid}`, { credentials: 'include' });
-        const gHtml = await gRes.text().catch(() => '');
+        const gRes = await moodleFetch(moodleOrigin, `${moodleOrigin}/grade/report/user/index.php?id=${cid}`);
+        const gHtml = gRes.text || '';
         const isLogin = (gRes.url && gRes.url.includes('/login/')) ||
           (gHtml.includes('name="username"') && gHtml.includes('name="password"')) ||
           gHtml.includes('name="logintoken"');
@@ -678,7 +719,7 @@ async function fetchGradesViaBrowser(moodleOrigin, portalUrl, courseId = null) {
           sawLoginRedirect = true;
           continue;
         }
-        if (gRes.ok && gHtml) {
+        if (gRes.ok && gHtml && !gHtml.includes('Just a moment')) {
           let resolvedName = c.fullname;
           if (!resolvedName || resolvedName === `Course #${cid}`) {
             const titleM = gHtml.match(/<title[^>]*>([^<]+)<\/title>/i);

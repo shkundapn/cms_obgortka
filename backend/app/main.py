@@ -226,7 +226,7 @@ async def paper_workspace(request: Request, response: Response):
         '<link rel="stylesheet" href="calendar-connected.css?v=c478c5e2">'
         '<link rel="stylesheet" href="/hustle/progress.css?v=20261119-page-progress">'
         '<script defer src="/hustle/progress.js?v=20261119-page-progress"></script>'
-        '<script defer src="/hustle/ui.js?v=20261123-grades"></script>'
+        '<script defer src="/hustle/ui.js?v=20261123-cf-fallback"></script>'
         '<link rel="stylesheet" href="/prototype/topic-flashcards.css?v=be5715b0">'
         '<script defer src="/prototype/topic-flashcards.js?v=20261119-progress"></script>'
         '<script defer src="/hustle/calendar.js?v=20261119-progress"></script>'

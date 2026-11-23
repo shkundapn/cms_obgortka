@@ -66,23 +66,40 @@ refreshSession(moodleOrigin) {
 async fallbackViaExtension(path) {
  const raw = String(path || '');
  if (raw.startsWith('/api/assignments/submission-status')) return { statuses: {} };
+ const hasFallback =
+  raw.startsWith('/api/assignments') ||
+  (raw.startsWith('/api/grades') && !raw.startsWith('/api/grades/from-browser')) ||
+  /^\/api\/workspace\/courses\/(\d+)\/check-updates/.test(raw);
+ if (!hasFallback) return null;
+
+ const ping = await extensionCall('PING', {}, 1200).catch(() => null);
+ if (!ping?.success) {
+  const err = new Error('Сервер не зміг звернутися до Moodle (Cloudflare 403). Встанови або онови розширення Hustle, щоб завантажувати дані напряму з браузера.');
+  err.extensionMissing = true;
+  throw err;
+ }
+
  if (raw.startsWith('/api/assignments')) {
   const q = raw.includes('?') ? new URLSearchParams(raw.split('?')[1]) : null;
   const courseId = q?.get('course_id') ? Number(q.get('course_id')) : null;
   const res = await extensionCall('MOODLE_ASSIGNMENTS', { courseId }, 30000);
   if (res?.success) return { total: res.total ?? res.assignments?.length ?? 0, assignments: res.assignments || [] };
+  if (res?.needsLogin) throw new Error(res.error || 'Сесія Moodle завершилася. Увійди в Moodle у браузері та натисни «Повторити».');
+  if (res?.error) throw new Error(res.error);
  }
  if (raw.startsWith('/api/grades') && !raw.startsWith('/api/grades/from-browser')) {
   const q = raw.includes('?') ? new URLSearchParams(raw.split('?')[1]) : null;
   const courseId = q?.get('course_id') ? Number(q.get('course_id')) : null;
   const res = await extensionCall('MOODLE_GRADES', { courseId }, 30000);
   if (res?.success) return { courses: res.courses || [] };
-  if (res && res.needsLogin) throw new Error(res.error || 'Увійди в Moodle у браузері та натисни «Повторити».');
+  if (res?.needsLogin) throw new Error(res.error || 'Сесія Moodle завершилася. Увійди в Moodle у браузері та натисни «Повторити».');
+  if (res?.error) throw new Error(res.error);
  }
  const checkMatch = raw.match(/^\/api\/workspace\/courses\/(\d+)\/check-updates/);
  if (checkMatch) {
   const res = await extensionCall('MOODLE_CHECK_UPDATES', { courseId: Number(checkMatch[1]), force: true }, 15000);
   if (res?.success && res.data) return res.data;
+  if (res?.needsLogin) throw new Error(res.error || 'Сесія Moodle завершилася. Увійди в Moodle у браузері.');
  }
  return null;
 },
@@ -97,7 +114,7 @@ async api(path, options = {}) {
    }
   }
   if (response.status === 502) {
-   const extData = await this.fallbackViaExtension(path).catch(() => null);
+   const extData = await this.fallbackViaExtension(path);
    if (extData !== null) return extData;
   }
   const data = await response.json().catch(() => null);

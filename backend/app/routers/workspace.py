@@ -54,8 +54,10 @@ router = APIRouter(tags=["Workspace & Extension Sync"])
 
 async def get_workspace_owner(request: Request, response: Response):
     owner = await resolve_learning_owner(request, response)
-    provider = LearningSettingsStore(get_workspace_store().db_path).get(owner.owner_id)
-    with learning_provider_scope(provider):
+    ls_store = LearningSettingsStore(get_workspace_store().db_path)
+    provider = ls_store.get(owner.owner_id)
+    blocked = ls_store.is_server_ai_blocked(owner.owner_id)
+    with learning_provider_scope(provider, server_ai_blocked=blocked):
         yield owner
 
 

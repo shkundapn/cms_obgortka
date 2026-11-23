@@ -814,3 +814,58 @@ def test_reset_personal_learning_key_reverts_to_server_default(context, monkeypa
     assert reverted.json()["source"] == "vertex"
     assert reverted.json()["configured"] is True
     assert reverted.json()["model"] == "gemini-3-flash-preview"
+
+
+def test_server_ai_blocklist_disables_server_key_but_allows_personal_key(context, monkeypatch):
+    client, store = context
+    monkeypatch.setattr(get_settings(), "GEMINI_API_KEY", "server-key-should-not-be-used")
+    monkeypatch.setattr(get_settings(), "VERTEX_AI_PROJECT", "causal-medium-515110-b2")
+    monkeypatch.setattr(get_settings(), "SERVER_AI_BLOCKED_EMAILS", "fortunaollivander@gmail.com")
+
+    blocked_owner = "google:102594312827137300882"
+    normal_owner = "google:999999999999999999999"
+    with store._connect() as conn:
+        conn.execute(
+            """INSERT INTO platform_users(owner_id, google_sub, email, fullname, created_at, updated_at)
+               VALUES (?, ?, ?, ?, '2026-11-23T08:00:00Z', '2026-11-23T08:00:00Z')""",
+            (blocked_owner, "102594312827137300882", "fortunaollivander@gmail.com", "Fortuna Ollivander"),
+        )
+        conn.execute(
+            """INSERT INTO platform_users(owner_id, google_sub, email, fullname, created_at, updated_at)
+               VALUES (?, ?, ?, ?, '2026-11-23T08:00:00Z', '2026-11-23T08:00:00Z')""",
+            (normal_owner, "999999999999999999999", "student@ucu.edu.ua", "Normal Student"),
+        )
+
+    ls_store = LearningSettingsStore(store.db_path)
+    assert ls_store.is_server_ai_blocked(blocked_owner) is True
+    assert ls_store.get(blocked_owner) is None
+    blocked_status = ls_store.status(blocked_owner)
+    assert blocked_status["configured"] is False
+    assert blocked_status["server_default_available"] is False
+
+    with learning_provider_scope(ls_store.get(blocked_owner), server_ai_blocked=True):
+        svc = GeminiService()
+        assert svc.is_available is False
+        assert svc.api_key == ""
+        assert svc.vertex_project == ""
+        assert svc.fallback_api_key == ""
+
+    # Personal key still works for blocked user, and deleting it never falls back to server key.
+    ls_store.save(blocked_owner, "personal-key-1234567890", "gemini-2.5-flash")
+    personal_provider = ls_store.get(blocked_owner)
+    assert personal_provider is not None and personal_provider.source == "personal"
+    with learning_provider_scope(personal_provider, server_ai_blocked=True):
+        assert GeminiService().is_available is True
+        assert GeminiService().api_key == "personal-key-1234567890"
+    ls_store.delete(blocked_owner)
+    assert ls_store.get(blocked_owner) is None
+
+    # DB-based blocklist also works dynamically without env var changes.
+    assert ls_store.is_server_ai_blocked(normal_owner) is False
+    assert ls_store.get(normal_owner) is not None
+    ls_store.block_server_ai("student@ucu.edu.ua", note="manual test block")
+    assert ls_store.is_server_ai_blocked(normal_owner) is True
+    assert ls_store.get(normal_owner) is None
+    ls_store.unblock_server_ai("student@ucu.edu.ua")
+    assert ls_store.is_server_ai_blocked(normal_owner) is False
+    assert ls_store.get(normal_owner) is not None

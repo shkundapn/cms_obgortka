@@ -10,7 +10,12 @@ import weakref
 import httpx
 
 from app.config import get_settings
-from app.services.learning_provider import current_provider, LearningProviderError, provider_http_error
+from app.services.learning_provider import (
+    current_provider,
+    LearningProviderError,
+    provider_http_error,
+    server_ai_blocked_ctx,
+)
 
 logger = logging.getLogger("gemini_service")
 
@@ -93,6 +98,10 @@ class GeminiService:
             self.fallback_api_key = ""
         elif personal_key:
             self.api_key = personal_key
+            self.vertex_project = ""
+            self.fallback_api_key = ""
+        elif server_ai_blocked_ctx.get():
+            self.api_key = ""
             self.vertex_project = ""
             self.fallback_api_key = ""
         elif (settings.VERTEX_AI_PROJECT or "").strip():

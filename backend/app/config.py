@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     S3_PREFIX: str = "staging"
     ADMIN_EMAILS: str = ""
     ADMIN_OWNER_IDS: str = ""
+    SERVER_AI_BLOCKED_EMAILS: str = ""
+    SERVER_AI_BLOCKED_OWNER_IDS: str = ""
 
     # Server-Side Google Drive Mirror & Download Queue
     GDRIVE_SYNC_ENABLED: bool = True

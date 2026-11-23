@@ -31,6 +31,17 @@ class LearningProvider:
 
 
 current_provider = ContextVar("learning_provider", default=None)
+server_ai_blocked_ctx = ContextVar("server_ai_blocked", default=False)
+
+
+def _split_csv_values(raw: str, *, lower: bool = False) -> set[str]:
+    values = set()
+    for part in (raw or "").split(","):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        values.add(cleaned.lower() if lower else cleaned)
+    return values
 
 
 class LearningSettingsStore:
@@ -41,6 +52,10 @@ class LearningSettingsStore:
             conn.execute("""CREATE TABLE IF NOT EXISTS learning_provider_settings (
                 owner_id TEXT PRIMARY KEY, credential BLOB NOT NULL,
                 model TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS server_ai_blocklist (
+                identifier TEXT PRIMARY KEY, note TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )""")
 
     def _connect(self):
@@ -59,6 +74,56 @@ class LearningSettingsStore:
         except (OSError, ValueError):
             raise LearningProviderError("Не вдалося відкрити захищене сховище ключів.") from None
 
+    def _owner_email(self, owner_id: str) -> str:
+        try:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT email FROM platform_users WHERE owner_id = ?",
+                    (owner_id,),
+                ).fetchone()
+            return (row[0] or "").strip().lower() if row and row[0] else ""
+        except sqlite3.Error:
+            return ""
+
+    def is_server_ai_blocked(self, owner_id: str) -> bool:
+        settings = get_settings()
+        blocked_owners = _split_csv_values(getattr(settings, "SERVER_AI_BLOCKED_OWNER_IDS", ""))
+        if owner_id in blocked_owners:
+            return True
+        email = self._owner_email(owner_id)
+        blocked_emails = _split_csv_values(getattr(settings, "SERVER_AI_BLOCKED_EMAILS", ""), lower=True)
+        if email and email in blocked_emails:
+            return True
+        candidates = [owner_id.lower()]
+        if email:
+            candidates.append(email)
+        placeholders = ", ".join(["?"] * len(candidates))
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT 1 FROM server_ai_blocklist WHERE LOWER(identifier) IN ({placeholders}) LIMIT 1",
+                tuple(candidates),
+            ).fetchone()
+        return row is not None
+
+    def block_server_ai(self, identifier: str, note: str = "") -> None:
+        cleaned = (identifier or "").strip().lower()
+        if not cleaned:
+            return
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO server_ai_blocklist(identifier, note) VALUES (?, ?)
+                   ON CONFLICT(identifier) DO UPDATE SET note = excluded.note""",
+                (cleaned, (note or "").strip()),
+            )
+
+    def unblock_server_ai(self, identifier: str) -> bool:
+        cleaned = (identifier or "").strip().lower()
+        if not cleaned:
+            return False
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM server_ai_blocklist WHERE LOWER(identifier) = ?", (cleaned,))
+        return cur.rowcount > 0
+
     def get(self, owner_id):
         with self._connect() as conn:
             row = conn.execute("SELECT credential, model FROM learning_provider_settings WHERE owner_id = ?", (owner_id,)).fetchone()
@@ -70,6 +135,8 @@ class LearningSettingsStore:
                 return LearningProvider(data["api_key"], row[1])
             except (InvalidToken, KeyError, ValueError):
                 raise LearningProviderError("Не вдалося прочитати ключ. Підключи Gemini повторно.") from None
+        if self.is_server_ai_blocked(owner_id):
+            return None
         settings = get_settings()
         if (settings.VERTEX_AI_PROJECT or "").strip():
             return LearningProvider("", settings.GEMINI_MODEL or "gemini-2.5-flash", "vertex", strict=True)
@@ -91,7 +158,8 @@ class LearningSettingsStore:
 
     def status(self, owner_id):
         settings = get_settings()
-        server_default = bool((settings.VERTEX_AI_PROJECT or "").strip() or settings.GEMINI_API_KEY)
+        blocked = self.is_server_ai_blocked(owner_id)
+        server_default = (not blocked) and bool((settings.VERTEX_AI_PROJECT or "").strip() or settings.GEMINI_API_KEY)
         provider = self.get(owner_id)
         return {
             "configured": provider is not None,
@@ -157,11 +225,13 @@ async def validate_gemini_key(api_key):
 
 
 @contextmanager
-def learning_provider_scope(provider):
+def learning_provider_scope(provider, *, server_ai_blocked: bool = False):
     token = current_provider.set(provider)
+    blocked_token = server_ai_blocked_ctx.set(bool(server_ai_blocked))
     try:
         yield
     finally:
+        server_ai_blocked_ctx.reset(blocked_token)
         current_provider.reset(token)
 
 
@@ -171,7 +241,9 @@ def with_learning_provider(method):
     @wraps(method)
     async def wrapped(self, *args, **kwargs):
         owner = signature.bind(self, *args, **kwargs).arguments["owner_id"]
-        provider = LearningSettingsStore(self.db_path).get(owner)
-        with learning_provider_scope(provider):
+        ls_store = LearningSettingsStore(self.db_path)
+        provider = ls_store.get(owner)
+        blocked = ls_store.is_server_ai_blocked(owner)
+        with learning_provider_scope(provider, server_ai_blocked=blocked):
             return await method(self, *args, **kwargs)
     return wrapped

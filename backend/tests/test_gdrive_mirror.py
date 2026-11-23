@@ -226,9 +226,38 @@ async def test_gdrive_url_ssrf_guard_and_public_download(monkeypatch, tmp_path):
             url=public_url,
             label="Syllabus Link",
         )
-        did = await mirror.process_one_batch(limit=5)
-        assert did == 1
+        # Also verify YouTube link handling (with transcript & without captions)
+        monkeypatch.setattr(
+            "app.services.gdrive_mirror.VideoTranscriberService.get_youtube_transcript",
+            staticmethod(
+                lambda u: {
+                    "video_id": "dQw4w9WgXcQ",
+                    "segments": [{"start_seconds": 5.0, "text": "Linear independence intro"}],
+                    "full_text": "Linear independence intro",
+                }
+                if "dQw4w9WgXcQ" in u
+                else None
+            ),
+        )
+        mirror.enqueue_url_download(
+            owner_id="google:u1",
+            course_id=5,
+            topic_index=1,
+            url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            label="YouTube Lecture",
+        )
+        mirror.enqueue_url_download(
+            owner_id="google:u1",
+            course_id=5,
+            topic_index=1,
+            url="https://youtu.be/abcDEF12345",
+            label="No Captions Video",
+        )
+        did = await mirror.process_one_batch(limit=10)
+        assert did == 3
         assert any(f["bytes"] == b"Public syllabus notes from link" for f in fake.files.values())
+        assert any(b"Linear independence intro" in f["bytes"] for f in fake.files.values())
+        assert any(b"No captions available automatically" in f["bytes"] for f in fake.files.values())
     finally:
         get_settings.cache_clear()
 

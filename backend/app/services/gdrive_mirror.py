@@ -1479,14 +1479,22 @@ class GoogleDriveMirrorService:
 
         yt_norm = VideoTranscriberService.normalize_youtube_url(url)
         if yt_norm:
-            digest = await VideoTranscriberService.fetch_video_notes(yt_norm)
-            text_body = (digest.get("text") or "").strip() if isinstance(digest, dict) else ""
+            vid = VideoTranscriberService.extract_youtube_video_id(yt_norm) or "video"
+            tr = await asyncio.to_thread(VideoTranscriberService.get_youtube_transcript, yt_norm)
+            text_body = ""
+            if isinstance(tr, dict):
+                segments = tr.get("segments") or []
+                text_body = (
+                    VideoTranscriberService.format_timestamped_transcript(segments)
+                    if segments
+                    else str(tr.get("full_text") or "")
+                ).strip()
             md = f"# YouTube Resource\n\n- **URL:** {yt_norm}\n\n" + (
-                f"## Transcript / Video Notes\n\n{text_body}\n"
+                f"## Transcript\n\n{text_body}\n"
                 if text_body
                 else "_No captions available automatically; saved bookmark._\n"
             )
-            return {"kind": "markdown", "markdown": md, "filename_hint": f"youtube_{digest.get('video_id') or 'video'}.md"}
+            return {"kind": "markdown", "markdown": md, "filename_hint": f"youtube_{vid}.md"}
 
         current = await asyncio.to_thread(validate_public_download_url, url)
         # Convert Google Docs/Sheets view URLs to PDF/export when public

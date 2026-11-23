@@ -169,7 +169,7 @@
     return `<section class="next-session focus-note" aria-label="Наступне заняття">
       <div class="focus-body">
         <div class="next-session-copy">
-          <a class="focus-course" href="#course/${next.course.id}">${avatar(next.course)} ${esc(next.course.name)}</a>
+          <a class="focus-course" href="#course/${next.course?.id || ''}">${avatar(next.course)} ${esc(next.course?.name || '')}</a>
           <h2>${esc(next.course.connected ? next.title : next.course.topic)}</h2><p>${esc(next.course.connected ? next.label : next.title)} ${next.minutes ? `<span>· ${next.minutes} хв</span>` : ''}</p>
           </div>
         <div class="next-session-action">${start(next)}${reading}</div>
@@ -339,7 +339,7 @@
     const addCourse = !course && !selected().length ? H.workspace.add : '';
     const showJourney = !course && Boolean(rewards);
     const activity = weeklyChart(course, showJourney);
-    const focusCourse = showJourney && rewards.preferred(selected(), list.find((task) => !task.done)?.course.id || selected()[0]?.id);
+    const focusCourse = showJourney && rewards.preferred(selected(), list.find((task) => !task.done)?.course?.id || selected()[0]?.id);
     return `${header}${H.workspace.notice()}
       <div class="dashboard-layout desk-layout compact-desk-layout study-overview-layout${showJourney ? ' has-reward-journey' : ''}">
         ${metrics(course)}
@@ -370,11 +370,11 @@
     if (H.workspace) return connectedOverview(course, list);
     const active = list.filter(task => !task.done);
     const next = active[0];
-    const upcoming = active.filter((task, index) => task !== next && (task.course.connected || task.course.id !== next?.course.id &&
-      active.findIndex(other => other.course.id === task.course.id) === index));
+    const upcoming = active.filter((task, index) => task !== next && (task.course?.connected || task.course?.id !== next?.course?.id &&
+      active.findIndex(other => other.course?.id === task.course?.id) === index));
     const queue = upcoming.length ? `<section class="dash-panel deadline-queue">
       <div class="panel-title"><h2>Інші дедлайни</h2><a href="#calendar">Календар ${icon('arrow')}</a></div>
-      ${upcoming.map(task => `<article class="deadline-line deadline-surface"><a class="deadline-task-link" href="#course/${esc(task.course.id)}">
+      ${upcoming.map(task => `<article class="deadline-line deadline-surface"><a class="deadline-task-link" href="#course/${esc(task.course?.id || '')}">
         ${task.course.connected ? deadlineIdentity(task, true) : `${avatar(task.course)}<span class="queue-title"><strong>${esc(task.course.deadline || task.title)}</strong><small>${esc(task.course.name)}</small></span>`}
         ${badge(task)}${icon('arrow')}</a>${H.liveCalendar?.deadlineButton(task) || ''}${fire.edge(task.due, task.done)}</article>`).join('')}
     </section>` : '';
@@ -545,7 +545,7 @@
       if (activePractice?.course !== courseId) beginPractice(courseId);
     },
     rewardSummary() { return reward ? `<div class="earned-xp"><span aria-hidden="true">✦</span> +${reward.points} XP<i></i><i></i><i></i><i></i></div>` : ''; },
-    completePractice(practice) { flushPractice(); award('task:' + practice.course.id + ':' + practice.kind, 10, practice.course.id); state.completed[`${practice.course.id}:${practice.kind}`] = true; activePractice = null; save(); },
+    completePractice(practice) { if (!practice?.course?.id) return; flushPractice(); award('task:' + practice.course.id + ':' + practice.kind, 10, practice.course.id); state.completed[`${practice.course.id}:${practice.kind}`] = true; activePractice = null; save(); },
   };
   document.addEventListener('click', event => {
     const el = event.target.closest('button,a'); if (!el) { const cell = event.target.closest('.calendar-cell'); cell?.querySelector('[data-calendar-date]')?.click(); return; }

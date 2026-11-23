@@ -1,5 +1,7 @@
 # Hustle — Moodle LMS Study Workspace & Smart Calendar
 
+**Live Demo:** [https://hustle.pp.ua](https://hustle.pp.ua) ([Workspace](https://hustle.pp.ua/hustle/))
+
 **Hustle** is an AI-assisted study workspace and Moodle LMS connector built for university students. It connects to a student's Moodle instance (via a browser extension or direct session pairing without storing Moodle passwords), organizes course materials by topic, generates study summaries (with local LaTeX/MathML math rendering), flashcards, self-check quizzes, and oral-defense practice, extracts notes from YouTube lectures, and syncs a smart study calendar with Google Calendar / iCalendar (`.ics`) while respecting sleep and forbidden hours.
 
 ---

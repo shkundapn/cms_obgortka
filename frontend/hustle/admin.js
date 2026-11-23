@@ -36,6 +36,12 @@
   const driveCidInput = document.getElementById("drive-cid-input");
   const driveCsecInput = document.getElementById("drive-csec-input");
   const driveRtokInput = document.getElementById("drive-rtok-input");
+  const userProfileDialog = document.getElementById("user-profile-dialog");
+  const userProfileTitle = document.getElementById("user-profile-title");
+  const userProfileMeta = document.getElementById("user-profile-meta");
+  const userProfileTabs = document.getElementById("user-profile-tabs");
+  const userProfileBody = document.getElementById("user-profile-body");
+  const userProfileClose = document.getElementById("user-profile-close");
 
   let state = {
     selectedInst: "ALL",
@@ -45,6 +51,8 @@
     users: [],
     materials: [],
     courses: [],
+    activeProfile: null,
+    activeProfileTab: "deadlines",
   };
 
   function escapeHtml(value) {
@@ -229,7 +237,7 @@
         return `
           <tr>
             <td>
-              <strong>${escapeHtml(displayName)}</strong>
+              <button type="button" class="user-link-btn" data-open-user="${escapeHtml(u.owner_id)}">${escapeHtml(displayName)}</button>
               <span class="auth-tag">${escapeHtml(u.auth_type || "—")}</span>
               <br><span class="mono">${escapeHtml(u.owner_id)}</span>
             </td>
@@ -237,7 +245,12 @@
             <td>${contactParts.join("<br>") || "—"}</td>
             <td>${escapeHtml(u.course_count ?? 0)} курс. / ${escapeHtml(u.materials_count ?? 0)} файл.</td>
             <td>${aiBadge}</td>
-            <td>${formatDate(u.last_paired_at || u.created_at)}</td>
+            <td>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;">
+                <span>${formatDate(u.last_paired_at || u.created_at)}</span>
+                <button type="button" class="btn btn-sm" data-open-user="${escapeHtml(u.owner_id)}">Профіль →</button>
+              </div>
+            </td>
           </tr>`;
       })
       .join("");
@@ -653,6 +666,283 @@
         const msg = (res.data && res.data.detail) || "Помилка перевірки налаштувань Drive.";
         driveFeedbackEl.textContent = String(msg);
       }
+    });
+  }
+
+  function renderUserProfileTab() {
+    const p = state.activeProfile;
+    if (!p || !userProfileBody) return;
+    const tab = state.activeProfileTab || "deadlines";
+    if (userProfileTabs) {
+      userProfileTabs.querySelectorAll("[data-profile-tab]").forEach((btn) => {
+        btn.classList.toggle("active", btn.getAttribute("data-profile-tab") === tab);
+      });
+    }
+
+    const dl = p.deadlines || {};
+    const gr = p.grades || {};
+    const courses = p.courses || [];
+    const notes = p.notes || [];
+    const act = p.study_activity || {};
+    const cal = p.calendar || {};
+
+    if (tab === "deadlines") {
+      const moodleList = dl.moodle_assignments || [];
+      const calEvents = dl.calendar_events || [];
+      const reviews = new Map(
+        (dl.deadline_reviews || []).map((r) => [`${r.course_id}:${r.assignment_id}`, r.decision])
+      );
+
+      const moodleHtml = moodleList.length
+        ? `<div class="table-wrap"><table>
+            <thead><tr><th>Завдання</th><th>Курс</th><th>Дедлайн</th><th>Статус</th></tr></thead>
+            <tbody>${moodleList
+              .map((a) => {
+                const rev = reviews.get(`${a.course_id}:${a.id}`);
+                let statusHtml = a.submissions_open === false
+                  ? '<span class="status-pill status-warn">Закрито</span>'
+                  : '<span class="status-pill">Відкрито / дата</span>';
+                if (a.nosubmissions) statusHtml = '<span class="status-pill">Без здачі онлайн</span>';
+                if (rev) statusHtml += ` <span class="auth-tag">${escapeHtml(rev)}</span>`;
+                return `<tr>
+                  <td><strong>${escapeHtml(a.name || "Завдання")}</strong></td>
+                  <td>${escapeHtml(a.course_name || `#${a.course_id || "?"}`)}</td>
+                  <td>${escapeHtml(a.duedate_formatted || (a.duedate ? formatDate(new Date(a.duedate * 1000).toISOString()) : "Без дати"))}</td>
+                  <td>${statusHtml}</td>
+                </tr>`;
+              })
+              .join("")}</tbody></table></div>`
+        : '<p style="color:var(--muted);margin:0 0 1rem;">Немає кешованих Moodle-дедлайнів (з’являться після перегляду дедлайнів користувачем).</p>';
+
+      const calHtml = calEvents.length
+        ? `<div class="table-wrap"><table>
+            <thead><tr><th>Подія / дедлайн</th><th>Джерело</th><th>Початок</th><th>Статус</th></tr></thead>
+            <tbody>${calEvents
+              .map(
+                (e) => `<tr>
+                  <td><strong>${escapeHtml(e.title)}</strong>${e.course_id ? `<br><span class="mono">course #${escapeHtml(e.course_id)}</span>` : ""}</td>
+                  <td><span class="auth-tag">${escapeHtml(e.source_type || "—")}</span></td>
+                  <td>${formatDate(e.start_at)}</td>
+                  <td>${escapeHtml(e.status || "—")}</td>
+                </tr>`
+              )
+              .join("")}</tbody></table></div>`
+        : '<p style="color:var(--muted);margin:0;">Немає подій у календарі.</p>';
+
+      userProfileBody.innerHTML = `
+        <h4 class="profile-section-title">Дедлайни Moodle (${moodleList.length})${dl.moodle_assignments_updated_at ? ` · оновлено ${formatDate(dl.moodle_assignments_updated_at)}` : ""}</h4>
+        ${moodleHtml}
+        <h4 class="profile-section-title" style="margin-top:1rem;">Календарні події та дедлайни (${calEvents.length})</h4>
+        ${calHtml}
+      `;
+      return;
+    }
+
+    if (tab === "grades") {
+      const gradeCourses = gr.courses || [];
+      if (!gradeCourses.length) {
+        userProfileBody.innerHTML =
+          '<p style="color:var(--muted);margin:0;">Оцінки ще не кешовані (користувач має відкрити розділ «Оцінки» у своєму просторі, оскільки сервер не зберігає паролі/MoodleSession).</p>';
+        return;
+      }
+      userProfileBody.innerHTML = gradeCourses
+        .map((cg, idx) => {
+          const items = cg.grade_items || [];
+          const rowsHtml = items
+            .map((it) => {
+              const range = it.grademin != null || it.grademax != null ? `${it.grademin ?? "—"}–${it.grademax ?? "—"}` : "—";
+              return `<tr>
+                <td><strong>${escapeHtml(it.itemname || "—")}</strong>${it.itemtype ? ` <span class="auth-tag">${escapeHtml(it.itemtype)}</span>` : ""}${it.feedback ? `<div style="color:var(--muted);font-size:0.8rem;margin-top:0.2rem;">${escapeHtml(it.feedback)}</div>` : ""}</td>
+                <td><strong>${escapeHtml(it.gradeformatted ?? "—")}</strong></td>
+                <td>${escapeHtml(range)}</td>
+                <td>${escapeHtml(it.percentageformatted || "—")}</td>
+              </tr>`;
+            })
+            .join("");
+          return `<details class="profile-grade-card" ${idx < 3 ? "open" : ""}>
+            <summary>${escapeHtml(cg.course_fullname)} (${items.length})${cg.updated_at ? ` · ${formatDate(cg.updated_at)}` : ""}</summary>
+            <div class="table-wrap" style="margin-top:0.6rem;">
+              <table>
+                <thead><tr><th>Елемент</th><th>Оцінка</th><th>Діапазон</th><th>%</th></tr></thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>
+            </div>
+          </details>`;
+        })
+        .join("");
+      return;
+    }
+
+    if (tab === "courses") {
+      const coursesHtml = courses.length
+        ? `<div class="table-wrap"><table>
+            <thead><tr><th>Курс</th><th>Заклад</th><th>Теми / Конспекти / Нотатки</th><th>Оновлено</th></tr></thead>
+            <tbody>${courses
+              .map(
+                (c) => `<tr>
+                  <td><strong>${escapeHtml(c.title)}</strong>${c.shortname ? `<br><span class="mono">${escapeHtml(c.shortname)}</span>` : ""} <span class="mono">#${escapeHtml(c.course_id)}</span></td>
+                  <td>${escapeHtml(c.institution || "—")}</td>
+                  <td>${escapeHtml(c.topic_count)} тем · ${escapeHtml(c.mix_count)} міксів · ${escapeHtml(c.notes_count)} нотат. · ${escapeHtml(c.chunks_count)} чанків</td>
+                  <td>${formatDate(c.updated_at)}</td>
+                </tr>`
+              )
+              .join("")}</tbody></table></div>`
+        : '<p style="color:var(--muted);margin:0 0 1rem;">Курсів немає.</p>';
+
+      const notesHtml = notes.length
+        ? notes
+            .map(
+              (n) => `<div class="chunk-item">
+                <h4>${escapeHtml(n.course_title || `Course #${n.course_id}`)} — ${escapeHtml(n.topic_title)}</h4>
+                <div class="mono">${formatDate(n.updated_at)}</div>
+                <pre class="profile-note-pre">${escapeHtml(n.user_notes)}</pre>
+              </div>`
+            )
+            .join("")
+        : '<p style="color:var(--muted);margin:0;">Збережених нотаток немає.</p>';
+
+      userProfileBody.innerHTML = `
+        <h4 class="profile-section-title">Курси (${courses.length})</h4>
+        ${coursesHtml}
+        <h4 class="profile-section-title" style="margin-top:1rem;">Особисті нотатки (${notes.length})</h4>
+        ${notesHtml}
+      `;
+      return;
+    }
+
+    const qt = act.quiz_telemetry || {};
+    const anki = act.anki || {};
+    const mp = act.module_progress || {};
+    const mk = act.topic_mistakes || {};
+    const oral = act.oral_defense || [];
+    const cset = cal.settings;
+    const csrc = cal.sources || [];
+
+    const summaryCards = [
+      ["Квізи", `${qt.total_answered ?? 0} відп.`, qt.accuracy_pct != null ? `${qt.accuracy_pct}% точності` : "Без спроб"],
+      ["Помилки тем", `${mk.unresolved ?? 0} нерозв.`, `Усього: ${mk.total ?? 0}`],
+      ["Anki картки", `${anki.total_cards ?? 0} карт.`, `До повторення: ${anki.due_cards ?? 0} · Оглядів: ${anki.review_logs ?? 0}`],
+      ["Модулі / Тьютор", `${mp.modules_touched ?? 0} мод.`, mp.avg_tutor_score != null ? `Сер. бал: ${mp.avg_tutor_score}` : `Завершено: ${mp.completed_modules ?? 0}`],
+    ]
+      .map(
+        ([lbl, val, sub]) => `<div class="kpi-card">
+          <div class="kpi-label">${escapeHtml(lbl)}</div>
+          <div class="kpi-value" style="font-size:1.25rem;">${escapeHtml(val)}</div>
+          <div style="font-size:0.78rem;color:var(--muted);margin-top:0.2rem;">${escapeHtml(sub)}</div>
+        </div>`
+      )
+      .join("");
+
+    const oralHtml = oral.length
+      ? `<div class="table-wrap"><table>
+          <thead><tr><th>Тема</th><th>Питання</th><th>Вердикт</th><th>Дата</th></tr></thead>
+          <tbody>${oral
+            .map(
+              (o) => `<tr>
+                <td>${escapeHtml(o.topic_title || `#${o.topic_index}`)}</td>
+                <td>${escapeHtml(o.question_text)}</td>
+                <td>${o.verdict ? `<span class="auth-tag">${escapeHtml(o.verdict)}</span>` : "—"}</td>
+                <td>${formatDate(o.answered_at || o.created_at)}</td>
+              </tr>`
+            )
+            .join("")}</tbody></table></div>`
+      : '<p style="color:var(--muted);margin:0;">Сесій усного захисту ще немає.</p>';
+
+    const calSetHtml = cset
+      ? `<dl class="kv-list">
+          <dt>Часовий пояс</dt><dd class="mono">${escapeHtml(cset.timezone)}</dd>
+          <dt>Сон</dt><dd>${cset.sleep_enabled ? `${escapeHtml(cset.sleep_start)} – ${escapeHtml(cset.sleep_end)}` : "Вимкнено"}</dd>
+          <dt>Сесія / Макс. на день</dt><dd>${escapeHtml(cset.default_session_minutes)} хв / ${escapeHtml(cset.max_daily_study_minutes)} хв</dd>
+          <dt>Джерела календаря</dt><dd>${csrc.length ? csrc.map((s) => `${escapeHtml(s.provider)}: ${escapeHtml(s.title)}`).join("; ") : "Немає"}</dd>
+        </dl>`
+      : '<p style="color:var(--muted);margin:0;">Налаштування календаря ще не змінювалися.</p>';
+
+    userProfileBody.innerHTML = `
+      <div class="profile-summary-grid">${summaryCards}</div>
+      <h4 class="profile-section-title">Усний захист (${oral.length})</h4>
+      ${oralHtml}
+      <h4 class="profile-section-title" style="margin-top:1rem;">Календар і розклад</h4>
+      ${calSetHtml}
+    `;
+  }
+
+  async function openUserProfile(ownerId) {
+    if (!userProfileDialog) return;
+    state.activeProfile = null;
+    state.activeProfileTab = "deadlines";
+    userProfileTitle.textContent = "Завантаження профілю...";
+    userProfileMeta.innerHTML = `<span class="mono">${escapeHtml(ownerId)}</span>`;
+    userProfileBody.innerHTML = '<p style="margin:0;">Завантажую дані користувача...</p>';
+    if (typeof userProfileDialog.showModal === "function") {
+      userProfileDialog.showModal();
+    } else {
+      userProfileDialog.setAttribute("open", "open");
+    }
+
+    const res = await apiJson(`/api/admin/user-profile?owner_id=${encodeURIComponent(ownerId)}`);
+    if (!res.ok || !res.data) {
+      userProfileTitle.textContent = "Не вдалося завантажити профіль";
+      userProfileBody.innerHTML = `<p style="color:var(--err);">${escapeHtml((res.data && res.data.detail) || "Помилка запиту.")}</p>`;
+      return;
+    }
+
+    const data = res.data;
+    const u = data.user || {};
+    state.activeProfile = data;
+    const displayName = u.fullname || u.email || (u.moodle_username ? `@${u.moodle_username}` : u.owner_id);
+    userProfileTitle.textContent = displayName;
+
+    const badges = [
+      `<span class="auth-tag">${escapeHtml(u.auth_type || "—")}</span>`,
+      u.email ? `<span>${escapeHtml(u.email)}</span>` : "",
+      u.moodle_username ? `<span class="mono">@${escapeHtml(u.moodle_username)}</span>` : "",
+      u.moodle_user_id ? `<span class="mono">Moodle ID ${escapeHtml(u.moodle_user_id)}</span>` : "",
+      ...(u.institutions || []).map((inst) => `<span class="cluster-owner-chip">${escapeHtml(inst)}</span>`),
+      u.has_personal_ai_key
+        ? `<span class="status-pill status-ok">AI: ${escapeHtml(u.personal_ai_model || "OK")}</span>`
+        : '<span class="status-pill status-warn">AI: серверний/немає</span>',
+    ].filter(Boolean);
+    userProfileMeta.innerHTML = badges.join(" ");
+
+    if (userProfileTabs) {
+      const dlCount = (data.deadlines?.moodle_assignments?.length || 0) + (data.deadlines?.calendar_events?.length || 0);
+      const grCount = data.grades?.total_items || 0;
+      const crCount = data.courses?.length || 0;
+      const labels = {
+        deadlines: `Дедлайни (${dlCount})`,
+        grades: `Оцінки (${grCount})`,
+        courses: `Курси і нотатки (${crCount})`,
+        activity: "Активність і налаштування",
+      };
+      userProfileTabs.querySelectorAll("[data-profile-tab]").forEach((btn) => {
+        const key = btn.getAttribute("data-profile-tab");
+        if (labels[key]) btn.textContent = labels[key];
+      });
+    }
+    renderUserProfileTab();
+  }
+
+  if (usersTbodyEl) {
+    usersTbodyEl.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-open-user]");
+      if (btn) openUserProfile(btn.getAttribute("data-open-user"));
+    });
+  }
+
+  if (userProfileTabs) {
+    userProfileTabs.addEventListener("click", (ev) => {
+      const tab = ev.target.closest("[data-profile-tab]");
+      if (!tab) return;
+      state.activeProfileTab = tab.getAttribute("data-profile-tab") || "deadlines";
+      renderUserProfileTab();
+      tab.focus();
+    });
+  }
+
+  if (userProfileClose) {
+    userProfileClose.addEventListener("click", () => {
+      if (typeof userProfileDialog.close === "function") userProfileDialog.close();
+      else userProfileDialog.removeAttribute("open");
     });
   }
 

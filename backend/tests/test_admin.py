@@ -242,3 +242,168 @@ def test_admin_google_oauth_next_allowlist(monkeypatch):
         assert bad_cb.headers["location"] == "/"
     finally:
         get_settings.cache_clear()
+
+
+def test_admin_user_profile_returns_deadlines_grades_notes_and_redacts_secrets(monkeypatch, tmp_path):
+    from app.models.grade import CourseGrades, GradeItem
+    from app.services.academic_cache import get_academic_cache
+
+    db_file = tmp_path / "admin_profile_test.db"
+    monkeypatch.setenv("WORKSPACE_DB_PATH", str(db_file))
+    monkeypatch.setenv("ADMIN_EMAILS", "shkunda.pn@ucu.edu.ua")
+    get_settings.cache_clear()
+
+    store = WorkspaceStore(db_path=str(db_file))
+    monkeypatch.setattr("app.routers.admin.get_workspace_store", lambda: store)
+    cache = get_academic_cache()
+    cache.clear_all()
+
+    student_owner = "google:sub-stu-99"
+    try:
+        with sqlite3.connect(store.db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO platform_users (
+                    owner_id, google_sub, email, fullname,
+                    linked_moodle_url, linked_moodle_user_id, linked_moodle_username,
+                    created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+                """,
+                (
+                    student_owner,
+                    "sub-stu-99",
+                    "student99@ucu.edu.ua",
+                    "Олена Студентка",
+                    "https://learn.ucu.edu.ua",
+                    99001,
+                    "olena.st",
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO workspace_courses (
+                    owner_id, course_id, authority, title, shortname, moodle_url, source_type, tools_config_json, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                """,
+                (student_owner, 505, "ucu", "Discrete Math", "DM", "https://learn.ucu.edu.ua", "moodle", "{}"),
+            )
+            conn.execute(
+                """
+                INSERT INTO topic_mixes (
+                    mix_id, owner_id, course_id, topic_index, title, source_hash, version, user_notes, mix_json, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, datetime('now'))
+                """,
+                ("mix-505-1", student_owner, 505, 1, "Graph Theory", "h505", "Check Euler tour proof", "{}"),
+            )
+            conn.execute(
+                """
+                INSERT INTO quiz_telemetry (owner_id, course_id, mix_id, question, topic_ref, wrong_count, correct_count, updated_at)
+                VALUES (?, ?, ?, ?, ?, 1, 4, datetime('now'))
+                """,
+                (student_owner, 505, "mix-505-1", "What is a tree?", "Graph Theory"),
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS calendar_settings (
+                    owner_id TEXT PRIMARY KEY,
+                    timezone TEXT NOT NULL DEFAULT 'Europe/Kyiv',
+                    sleep_enabled INTEGER NOT NULL DEFAULT 1,
+                    sleep_start TEXT NOT NULL DEFAULT '23:00',
+                    sleep_end TEXT NOT NULL DEFAULT '08:00',
+                    forbidden_windows_json TEXT NOT NULL DEFAULT '[]',
+                    avoid_conflicts INTEGER NOT NULL DEFAULT 1,
+                    buffer_minutes INTEGER NOT NULL DEFAULT 10,
+                    default_session_minutes INTEGER NOT NULL DEFAULT 60,
+                    max_daily_study_minutes INTEGER NOT NULL DEFAULT 240,
+                    sync_deadlines INTEGER NOT NULL DEFAULT 1,
+                    feed_token TEXT UNIQUE,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO calendar_settings (owner_id, timezone, feed_token, updated_at)
+                VALUES (?, 'Europe/Kyiv', 'top-secret-feed-token-xyz', datetime('now'))
+                """,
+                (student_owner,),
+            )
+
+        store.save_assignments(
+            "https://learn.ucu.edu.ua",
+            99001,
+            [
+                {
+                    "id": 7001,
+                    "course_id": 505,
+                    "course_name": "Discrete Math",
+                    "name": "Homework 1: Graphs",
+                    "duedate": 1893456000,
+                    "duedate_formatted": "2030-01-01 00:00 UTC",
+                    "submissions_open": True,
+                    "nosubmissions": 0,
+                    "is_overdue": False,
+                }
+            ],
+        )
+        store.save_course_grades(
+            "https://learn.ucu.edu.ua",
+            99001,
+            [
+                {
+                    "course_id": 505,
+                    "course_fullname": "Discrete Math",
+                    "grade_items": [
+                        {
+                            "id": 11,
+                            "itemname": "Lab 1",
+                            "itemtype": "mod",
+                            "gradeformatted": "95.00",
+                            "grademin": 0.0,
+                            "grademax": 100.0,
+                            "percentageformatted": "95.00 %",
+                            "feedback": "Great work",
+                        }
+                    ],
+                }
+            ],
+        )
+        # Also verify fresher in-memory grade override merges cleanly
+        cache.set(
+            "https://learn.ucu.edu.ua",
+            99001,
+            "grades",
+            CourseGrades(
+                course_id=506,
+                course_fullname="Algorithms",
+                grade_items=[GradeItem(id=22, itemname="Quiz 1", itemtype="mod", gradeformatted="10 / 10")],
+            ),
+            key="506",
+            ttl_seconds=300.0,
+        )
+
+        _, cookies = _make_platform_cookie("shkunda.pn@ucu.edu.ua", google_sub="adm-max")
+        client = TestClient(app)
+
+        assert client.get(f"/api/admin/user-profile?owner_id={student_owner}").status_code == 401
+        assert client.get("/api/admin/user-profile?owner_id=unknown-user", cookies=cookies).status_code == 404
+
+        res = client.get(f"/api/admin/user-profile?owner_id={student_owner}", cookies=cookies)
+        assert res.status_code == 200
+        body = res.json()
+        assert body["user"]["fullname"] == "Олена Студентка"
+        assert body["user"]["moodle_user_id"] == 99001
+        assert body["deadlines"]["moodle_assignments"][0]["name"] == "Homework 1: Graphs"
+        assert body["grades"]["total_courses"] == 2
+        assert any(c["course_fullname"] == "Discrete Math" for c in body["grades"]["courses"])
+        assert any(c["course_fullname"] == "Algorithms" for c in body["grades"]["courses"])
+        assert body["notes"][0]["user_notes"] == "Check Euler tour proof"
+        assert body["study_activity"]["quiz_telemetry"]["accuracy_pct"] == 80.0
+        assert body["calendar"]["settings"]["timezone"] == "Europe/Kyiv"
+        assert "top-secret-feed-token-xyz" not in res.text
+    finally:
+        cache.clear_all()
+        get_settings.cache_clear()

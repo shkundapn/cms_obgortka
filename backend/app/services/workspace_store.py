@@ -312,6 +312,16 @@ class WorkspaceStore:
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (site_url, moodle_user_id, scope_key)
             );
+
+            CREATE TABLE IF NOT EXISTS cached_grades (
+                site_url TEXT NOT NULL,
+                moodle_user_id INTEGER NOT NULL,
+                course_id INTEGER NOT NULL,
+                course_fullname TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (site_url, moodle_user_id, course_id)
+            );
             """
         )
 
@@ -385,6 +395,76 @@ class WorkspaceStore:
                     except Exception:
                         return None
         return None
+
+    def save_course_grades(
+        self,
+        site_url: str,
+        moodle_user_id: int,
+        course_grades: List[Dict[str, Any]],
+    ) -> None:
+        """Persist fetched Moodle course grades in SQLite so they survive restarts & TTL expiry."""
+        site = (site_url or "").rstrip("/")
+        uid = int(moodle_user_id or 0)
+        if not site or uid <= 0 or not course_grades:
+            return
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._connect() as conn:
+            for cg in course_grades:
+                items = cg.get("grade_items") or []
+                if not items:
+                    continue
+                cid = int(cg.get("course_id") or 0)
+                if cid <= 0:
+                    continue
+                cname = str(cg.get("course_fullname") or f"Course #{cid}")
+                conn.execute(
+                    """
+                    INSERT INTO cached_grades (site_url, moodle_user_id, course_id, course_fullname, payload_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(site_url, moodle_user_id, course_id) DO UPDATE SET
+                        course_fullname = excluded.course_fullname,
+                        payload_json = excluded.payload_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (site, uid, cid, cname, json.dumps(items, ensure_ascii=False), now_iso),
+                )
+
+    def load_user_grades(
+        self,
+        site_url: str,
+        moodle_user_id: int,
+    ) -> List[Dict[str, Any]]:
+        """Load persisted Moodle course grades for a given Moodle user."""
+        site = (site_url or "").rstrip("/")
+        uid = int(moodle_user_id or 0)
+        if not site or uid <= 0:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT course_id, course_fullname, payload_json, updated_at
+                FROM cached_grades
+                WHERE site_url = ? AND moodle_user_id = ?
+                ORDER BY course_fullname ASC
+                """,
+                (site, uid),
+            ).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            try:
+                items = json.loads(r["payload_json"])
+            except Exception:
+                items = []
+            out.append(
+                {
+                    "course_id": int(r["course_id"]),
+                    "course_fullname": str(r["course_fullname"] or f"Course #{r['course_id']}"),
+                    "grade_items": items,
+                    "updated_at": r["updated_at"],
+                    "source": "sqlite_cache",
+                }
+            )
+        return out
 
     def _init_schema(self) -> None:
         with self._connect() as conn:

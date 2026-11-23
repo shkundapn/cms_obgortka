@@ -331,6 +331,465 @@ async def list_admin_users(
     return {"users": users[:bounded_limit], "total": len(users)}
 
 
+def _resolve_moodle_identities(
+    conn: sqlite3.Connection,
+    owner_id: str,
+    platform_row: Optional[sqlite3.Row],
+) -> List[tuple[str, int]]:
+    targets: List[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
+
+    def _add(site: Optional[str], uid: Any) -> None:
+        clean_site = (site or "").strip().rstrip("/")
+        try:
+            uid_int = int(uid or 0)
+        except (TypeError, ValueError):
+            uid_int = 0
+        if clean_site and uid_int > 0 and (clean_site, uid_int) not in seen:
+            seen.add((clean_site, uid_int))
+            targets.append((clean_site, uid_int))
+
+    if platform_row is not None:
+        _add(platform_row["linked_moodle_url"], platform_row["linked_moodle_user_id"])
+
+    if owner_id.startswith("moodle:"):
+        parts = owner_id.split(":", 2)
+        if len(parts) == 3 and parts[2].isdigit():
+            _add(f"https://{parts[1]}", int(parts[2]))
+
+    if _table_exists(conn, "workspace_courses") and platform_row and platform_row["linked_moodle_user_id"]:
+        for r in conn.execute(
+            "SELECT DISTINCT moodle_url FROM workspace_courses WHERE owner_id = ?",
+            (owner_id,),
+        ).fetchall():
+            _add(r["moodle_url"], platform_row["linked_moodle_user_id"])
+
+    return targets
+
+
+def _collect_user_grades(
+    conn: sqlite3.Connection,
+    moodle_targets: List[tuple[str, int]],
+) -> List[Dict[str, Any]]:
+    by_course: Dict[int, Dict[str, Any]] = {}
+    if _table_exists(conn, "cached_grades"):
+        for site, uid in moodle_targets:
+            rows = conn.execute(
+                """
+                SELECT course_id, course_fullname, payload_json, updated_at
+                FROM cached_grades
+                WHERE site_url = ? AND moodle_user_id = ?
+                ORDER BY course_fullname ASC
+                """,
+                (site, uid),
+            ).fetchall()
+            for r in rows:
+                cid = int(r["course_id"])
+                try:
+                    items = json.loads(r["payload_json"] or "[]")
+                except Exception:
+                    items = []
+                by_course[cid] = {
+                    "course_id": cid,
+                    "course_fullname": html.unescape(str(r["course_fullname"] or f"Course #{cid}")),
+                    "grade_items": items,
+                    "updated_at": r["updated_at"],
+                    "source": "sqlite_cache",
+                }
+
+    # Merge fresher in-memory academic_cache grade snapshots if present
+    cache = get_academic_cache()
+    with cache._lock:
+        for (c_site, c_uid, ns, key), (_, val) in list(cache._entries.items()):
+            if ns != "grades":
+                continue
+            if not any(c_site == site and c_uid == str(uid) for site, uid in moodle_targets):
+                continue
+            dumped = val.model_dump() if hasattr(val, "model_dump") else (val if isinstance(val, dict) else None)
+            if not dumped or not dumped.get("grade_items"):
+                continue
+            cid = int(dumped.get("course_id") or key or 0)
+            if cid > 0:
+                by_course[cid] = {
+                    "course_id": cid,
+                    "course_fullname": html.unescape(str(dumped.get("course_fullname") or f"Course #{cid}")),
+                    "grade_items": dumped["grade_items"],
+                    "updated_at": by_course.get(cid, {}).get("updated_at"),
+                    "source": "memory_cache",
+                }
+
+    return sorted(by_course.values(), key=lambda c: c["course_fullname"].lower())
+
+
+def _collect_user_assignments(
+    conn: sqlite3.Connection,
+    moodle_targets: List[tuple[str, int]],
+) -> tuple[List[Dict[str, Any]], Optional[str]]:
+    by_id: Dict[tuple[int, int], Dict[str, Any]] = {}
+    latest_updated: Optional[str] = None
+
+    if _table_exists(conn, "cached_assignments"):
+        for site, uid in moodle_targets:
+            rows = conn.execute(
+                """
+                SELECT scope_key, payload_json, updated_at
+                FROM cached_assignments
+                WHERE site_url = ? AND moodle_user_id = ?
+                ORDER BY CASE WHEN scope_key = 'all' THEN 0 ELSE 1 END, updated_at DESC
+                """,
+                (site, uid),
+            ).fetchall()
+            for r in rows:
+                upd = str(r["updated_at"] or "")
+                if upd and (not latest_updated or upd > latest_updated):
+                    latest_updated = upd
+                try:
+                    items = json.loads(r["payload_json"] or "[]")
+                except Exception:
+                    items = []
+                for a in items:
+                    cid = int(a.get("course_id") or 0)
+                    aid = int(a.get("id") or 0)
+                    key = (cid, aid)
+                    if key not in by_id:
+                        by_id[key] = a
+
+    cache = get_academic_cache()
+    for site, uid in moodle_targets:
+        mem = cache.get(site, uid, "assignments", "all")
+        if mem and hasattr(mem, "assignments"):
+            for item in mem.assignments:
+                dumped = item.model_dump()
+                by_id[(int(dumped.get("course_id") or 0), int(dumped.get("id") or 0))] = dumped
+
+    assignments = sorted(
+        by_id.values(),
+        key=lambda a: (int(a.get("duedate") or 0) if int(a.get("duedate") or 0) > 0 else 9999999999),
+    )
+    return assignments, latest_updated
+
+
+@router.get("/user-profile")
+async def get_admin_user_profile(
+    owner_id: str = Query(..., min_length=1),
+    admin: AdminIdentity = Depends(require_admin),
+) -> Dict[str, Any]:
+    store = get_workspace_store()
+    clean_owner = owner_id.strip()
+
+    with sqlite3.connect(store.db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        known_owners = set(_collect_all_owner_ids(conn))
+        pu = (
+            conn.execute("SELECT * FROM platform_users WHERE owner_id = ?", (clean_owner,)).fetchone()
+            if _table_exists(conn, "platform_users")
+            else None
+        )
+        if clean_owner not in known_owners and pu is None:
+            raise HTTPException(status_code=404, detail="Користувача не знайдено.")
+
+        provider_row = (
+            conn.execute(
+                "SELECT model, updated_at FROM learning_provider_settings WHERE owner_id = ?",
+                (clean_owner,),
+            ).fetchone()
+            if _table_exists(conn, "learning_provider_settings")
+            else None
+        )
+
+        courses_rows = (
+            conn.execute(
+                """
+                SELECT
+                    c.course_id, c.authority, c.moodle_url, c.shortname, c.title, c.source_type, c.updated_at,
+                    (SELECT COUNT(*) FROM topic_snapshots t WHERE t.owner_id = c.owner_id AND t.course_id = c.course_id) AS topic_count,
+                    (SELECT COUNT(*) FROM topic_mixes m WHERE m.owner_id = c.owner_id AND m.course_id = c.course_id) AS mix_count,
+                    (SELECT COUNT(*) FROM topic_mixes m WHERE m.owner_id = c.owner_id AND m.course_id = c.course_id AND TRIM(COALESCE(m.user_notes, '')) != '') AS notes_count,
+                    (SELECT COUNT(*) FROM temp_staging s WHERE s.owner_id = c.owner_id AND s.course_id = c.course_id) AS materials_count,
+                    (SELECT COUNT(*) FROM module_chunks mc WHERE mc.owner_id = c.owner_id AND mc.course_id = c.course_id) AS chunks_count
+                FROM workspace_courses c
+                WHERE c.owner_id = ?
+                ORDER BY c.updated_at DESC
+                """,
+                (clean_owner,),
+            ).fetchall()
+            if _table_exists(conn, "workspace_courses")
+            else []
+        )
+
+        institutions: List[str] = []
+        courses: List[Dict[str, Any]] = []
+        for r in courses_rows:
+            inst = _format_institution(r["authority"], r["moodle_url"], clean_owner)
+            if inst != "—" and inst not in institutions:
+                institutions.append(inst)
+            courses.append(
+                {
+                    "course_id": int(r["course_id"]),
+                    "institution": inst,
+                    "shortname": html.unescape(r["shortname"] or ""),
+                    "title": html.unescape(r["title"] or ""),
+                    "source_type": r["source_type"],
+                    "topic_count": int(r["topic_count"] or 0),
+                    "mix_count": int(r["mix_count"] or 0),
+                    "notes_count": int(r["notes_count"] or 0),
+                    "materials_count": int(r["materials_count"] or 0),
+                    "chunks_count": int(r["chunks_count"] or 0),
+                    "updated_at": r["updated_at"],
+                }
+            )
+        if not institutions:
+            fallback_inst = _format_institution(None, pu["linked_moodle_url"] if pu else None, clean_owner)
+            if fallback_inst != "—":
+                institutions.append(fallback_inst)
+
+        moodle_targets = _resolve_moodle_identities(conn, clean_owner, pu)
+        moodle_assignments, assignments_updated_at = _collect_user_assignments(conn, moodle_targets)
+        grades_courses = _collect_user_grades(conn, moodle_targets)
+
+        calendar_events: List[Dict[str, Any]] = []
+        if _table_exists(conn, "calendar_events"):
+            ev_rows = conn.execute(
+                """
+                SELECT event_id, source_type, title, description, start_at, end_at, all_day, course_id, status, updated_at
+                FROM calendar_events
+                WHERE owner_id = ?
+                ORDER BY start_at DESC
+                LIMIT 100
+                """,
+                (clean_owner,),
+            ).fetchall()
+            calendar_events = [dict(r) for r in ev_rows]
+
+        deadline_reviews: List[Dict[str, Any]] = []
+        if _table_exists(conn, "calendar_deadline_reviews"):
+            rev_rows = conn.execute(
+                """
+                SELECT course_id, assignment_id, decision, due_at
+                FROM calendar_deadline_reviews
+                WHERE owner_id = ?
+                ORDER BY due_at DESC
+                LIMIT 100
+                """,
+                (clean_owner,),
+            ).fetchall()
+            deadline_reviews = [dict(r) for r in rev_rows]
+
+        notes: List[Dict[str, Any]] = []
+        if _table_exists(conn, "topic_mixes"):
+            note_rows = conn.execute(
+                """
+                SELECT m.course_id, COALESCE(c.title, '') AS course_title, m.topic_index, m.title AS topic_title, m.user_notes, m.updated_at
+                FROM topic_mixes m
+                LEFT JOIN workspace_courses c ON c.owner_id = m.owner_id AND c.course_id = m.course_id
+                WHERE m.owner_id = ? AND TRIM(COALESCE(m.user_notes, '')) != ''
+                ORDER BY m.updated_at DESC
+                LIMIT 30
+                """,
+                (clean_owner,),
+            ).fetchall()
+            notes = [
+                {
+                    "course_id": int(r["course_id"]),
+                    "course_title": html.unescape(r["course_title"] or ""),
+                    "topic_index": int(r["topic_index"]),
+                    "topic_title": html.unescape(r["topic_title"] or ""),
+                    "user_notes": str(r["user_notes"] or ""),
+                    "updated_at": r["updated_at"],
+                }
+                for r in note_rows
+            ]
+
+        quiz_summary: Dict[str, Any] = {
+            "total_answered": 0,
+            "total_correct": 0,
+            "total_wrong": 0,
+            "accuracy_pct": None,
+            "recent": [],
+        }
+        if _table_exists(conn, "quiz_telemetry"):
+            q_agg = conn.execute(
+                """
+                SELECT COALESCE(SUM(correct_count), 0) AS c_cnt, COALESCE(SUM(wrong_count), 0) AS w_cnt
+                FROM quiz_telemetry WHERE owner_id = ?
+                """,
+                (clean_owner,),
+            ).fetchone()
+            c_cnt = int(q_agg["c_cnt"] or 0) if q_agg else 0
+            w_cnt = int(q_agg["w_cnt"] or 0) if q_agg else 0
+            tot_q = c_cnt + w_cnt
+            recent_q = conn.execute(
+                """
+                SELECT course_id, topic_ref, question, correct_count, wrong_count, updated_at
+                FROM quiz_telemetry WHERE owner_id = ?
+                ORDER BY updated_at DESC LIMIT 15
+                """,
+                (clean_owner,),
+            ).fetchall()
+            quiz_summary = {
+                "total_answered": tot_q,
+                "total_correct": c_cnt,
+                "total_wrong": w_cnt,
+                "accuracy_pct": round(100.0 * c_cnt / tot_q, 1) if tot_q > 0 else None,
+                "recent": [dict(r) for r in recent_q],
+            }
+
+        mistakes_summary = {"total": 0, "unresolved": 0}
+        if _table_exists(conn, "topic_mistakes"):
+            m_row = conn.execute(
+                """
+                SELECT COUNT(*) AS tot, COALESCE(SUM(CASE WHEN resolved = 0 THEN 1 ELSE 0 END), 0) AS unres
+                FROM topic_mistakes WHERE owner_id = ?
+                """,
+                (clean_owner,),
+            ).fetchone()
+            if m_row:
+                mistakes_summary = {
+                    "total": int(m_row["tot"] or 0),
+                    "unresolved": int(m_row["unres"] or 0),
+                }
+
+        module_progress_summary = {"modules_touched": 0, "completed_modules": 0, "avg_tutor_score": None}
+        if _table_exists(conn, "module_progress"):
+            mp_row = conn.execute(
+                """
+                SELECT COUNT(*) AS tot, COALESCE(SUM(completed), 0) AS comp, AVG(tutor_score) AS avg_score
+                FROM module_progress WHERE owner_id = ?
+                """,
+                (clean_owner,),
+            ).fetchone()
+            if mp_row:
+                module_progress_summary = {
+                    "modules_touched": int(mp_row["tot"] or 0),
+                    "completed_modules": int(mp_row["comp"] or 0),
+                    "avg_tutor_score": round(float(mp_row["avg_score"]), 1) if mp_row["avg_score"] is not None else None,
+                }
+
+        anki_summary = {"total_cards": 0, "learned_cards": 0, "due_cards": 0, "review_logs": 0}
+        if _table_exists(conn, "anki_cards"):
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
+            a_row = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS tot,
+                    COALESCE(SUM(is_learned), 0) AS learned,
+                    COALESCE(SUM(CASE WHEN next_review_at IS NULL OR next_review_at <= ? THEN 1 ELSE 0 END), 0) AS due
+                FROM anki_cards WHERE owner_id = ?
+                """,
+                (now_iso, clean_owner),
+            ).fetchone()
+            logs_cnt = (
+                int(conn.execute("SELECT COUNT(*) FROM anki_review_logs WHERE owner_id = ?", (clean_owner,)).fetchone()[0])
+                if _table_exists(conn, "anki_review_logs")
+                else 0
+            )
+            if a_row:
+                anki_summary = {
+                    "total_cards": int(a_row["tot"] or 0),
+                    "learned_cards": int(a_row["learned"] or 0),
+                    "due_cards": int(a_row["due"] or 0),
+                    "review_logs": logs_cnt,
+                }
+
+        oral_sessions: List[Dict[str, Any]] = []
+        if _table_exists(conn, "oral_defense_sessions"):
+            if _table_exists(conn, "oral_defense_attempts"):
+                o_rows = conn.execute(
+                    """
+                    SELECT
+                        s.question_id, s.course_id, s.topic_index, s.topic_title, s.question_text, s.created_at,
+                        a.verdict, a.user_transcript, a.created_at AS answered_at
+                    FROM oral_defense_sessions s
+                    LEFT JOIN oral_defense_attempts a ON a.question_id = s.question_id AND a.owner_id = s.owner_id
+                        AND a.rowid = (
+                            SELECT a2.rowid FROM oral_defense_attempts a2
+                            WHERE a2.question_id = s.question_id AND a2.owner_id = s.owner_id
+                            ORDER BY a2.created_at DESC, a2.rowid DESC LIMIT 1
+                        )
+                    WHERE s.owner_id = ?
+                    ORDER BY s.created_at DESC LIMIT 15
+                    """,
+                    (clean_owner,),
+                ).fetchall()
+            else:
+                o_rows = conn.execute(
+                    """
+                    SELECT question_id, course_id, topic_index, topic_title, question_text, created_at,
+                           NULL AS verdict, NULL AS user_transcript, NULL AS answered_at
+                    FROM oral_defense_sessions WHERE owner_id = ?
+                    ORDER BY created_at DESC LIMIT 15
+                    """,
+                    (clean_owner,),
+                ).fetchall()
+            oral_sessions = [dict(r) for r in o_rows]
+
+        cal_settings: Optional[Dict[str, Any]] = None
+        if _table_exists(conn, "calendar_settings"):
+            cs = conn.execute(
+                """
+                SELECT timezone, sleep_enabled, sleep_start, sleep_end, avoid_conflicts,
+                       buffer_minutes, default_session_minutes, max_daily_study_minutes, sync_deadlines, updated_at
+                FROM calendar_settings WHERE owner_id = ?
+                """,
+                (clean_owner,),
+            ).fetchone()
+            if cs:
+                cal_settings = dict(cs)
+
+        cal_sources: List[Dict[str, Any]] = []
+        if _table_exists(conn, "calendar_sources"):
+            src_rows = conn.execute(
+                """
+                SELECT source_id, provider, title, enabled, sync_direction, last_synced_at, last_error, updated_at
+                FROM calendar_sources WHERE owner_id = ? ORDER BY updated_at DESC
+                """,
+                (clean_owner,),
+            ).fetchall()
+            cal_sources = [dict(r) for r in src_rows]
+
+    return {
+        "user": {
+            "owner_id": clean_owner,
+            "auth_type": _auth_type_for_owner(clean_owner),
+            "fullname": pu["fullname"] if pu else "",
+            "email": pu["email"] if pu else "",
+            "picture_url": pu["picture_url"] if pu else None,
+            "moodle_url": pu["linked_moodle_url"] if pu else (moodle_targets[0][0] if moodle_targets else None),
+            "moodle_user_id": pu["linked_moodle_user_id"] if pu else (moodle_targets[0][1] if moodle_targets else None),
+            "moodle_username": pu["linked_moodle_username"] if pu else None,
+            "institutions": institutions,
+            "has_personal_ai_key": provider_row is not None,
+            "personal_ai_model": str(provider_row["model"] or "") if provider_row else None,
+            "created_at": pu["created_at"] if pu else None,
+            "last_paired_at": (pu["last_paired_at"] or pu["updated_at"]) if pu else None,
+        },
+        "deadlines": {
+            "moodle_assignments": moodle_assignments,
+            "moodle_assignments_updated_at": assignments_updated_at,
+            "calendar_events": calendar_events,
+            "deadline_reviews": deadline_reviews,
+        },
+        "grades": {
+            "courses": grades_courses,
+            "total_courses": len(grades_courses),
+            "total_items": sum(len(c.get("grade_items") or []) for c in grades_courses),
+        },
+        "courses": courses,
+        "notes": notes,
+        "study_activity": {
+            "quiz_telemetry": quiz_summary,
+            "topic_mistakes": mistakes_summary,
+            "module_progress": module_progress_summary,
+            "anki": anki_summary,
+            "oral_defense": oral_sessions,
+        },
+        "calendar": {
+            "settings": cal_settings,
+            "sources": cal_sources,
+        },
+    }
+
+
 @router.get("/courses")
 async def list_admin_courses(
     limit: int = 200,

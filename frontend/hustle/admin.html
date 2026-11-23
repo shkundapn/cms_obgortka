@@ -7,8 +7,8 @@
   <title>Адмін-панель — Hustle</title>
   <link rel="icon" type="image/svg+xml" href="brand-favicon.svg?v=df13b21e">
   <link rel="stylesheet" href="brand.css">
-  <link rel="stylesheet" href="admin.css?v=20261123a">
-  <script src="admin.js?v=20261123a" defer></script>
+  <link rel="stylesheet" href="admin.css?v=20261123b">
+  <script src="admin.js?v=20261123b" defer></script>
 </head>
 <body>
   <div class="admin-shell">
@@ -153,6 +153,23 @@
       <button type="button" class="btn" id="chunks-close">Закрити</button>
     </div>
     <div id="chunks-body" class="chunks-body"></div>
+  </dialog>
+
+  <dialog id="user-profile-dialog" class="chunks-dialog user-profile-dialog" aria-labelledby="user-profile-title">
+    <div class="chunks-dialog-head">
+      <div class="user-profile-head-copy">
+        <h3 id="user-profile-title">Профіль користувача</h3>
+        <div id="user-profile-meta" class="user-profile-meta"></div>
+      </div>
+      <button type="button" class="btn" id="user-profile-close">Закрити</button>
+    </div>
+    <nav class="profile-tabs" id="user-profile-tabs" aria-label="Розділи профілю">
+      <button type="button" class="profile-tab active" data-profile-tab="deadlines">Дедлайни</button>
+      <button type="button" class="profile-tab" data-profile-tab="grades">Оцінки</button>
+      <button type="button" class="profile-tab" data-profile-tab="courses">Курси і нотатки</button>
+      <button type="button" class="profile-tab" data-profile-tab="activity">Активність і налаштування</button>
+    </nav>
+    <div id="user-profile-body" class="chunks-body"></div>
   </dialog>
 </body>
 </html>

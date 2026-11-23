@@ -7,6 +7,7 @@ from app.core.security import get_current_user_session
 from app.models.grade import GradeOverviewResponse, CourseGrades, GradeItem
 from app.services.academic_cache import get_academic_cache
 from app.services.moodle_client import MoodleClient
+from app.services.workspace_store import get_workspace_store
 
 router = APIRouter(prefix="/api/grades", tags=["Grades"])
 
@@ -140,6 +141,12 @@ async def get_my_grades(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=blocked_errors[0],
         )
+    non_empty = [cg.model_dump() for cg in course_grades_list if cg.grade_items]
+    if non_empty:
+        try:
+            get_workspace_store().save_course_grades(site_url or "", user_id, non_empty)
+        except Exception:
+            pass
     return GradeOverviewResponse(courses=course_grades_list)
 
 
@@ -196,4 +203,10 @@ async def parse_grades_from_browser(
                 grade_items=items,
             )
         )
+    non_empty = [cg.model_dump() for cg in results if cg.grade_items]
+    if non_empty:
+        try:
+            get_workspace_store().save_course_grades(session.get("site_url") or "", session["user_id"], non_empty)
+        except Exception:
+            pass
     return GradeOverviewResponse(courses=results)

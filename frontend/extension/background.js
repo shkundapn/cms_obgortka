@@ -352,7 +352,22 @@ function filenameFromResponse(res, fallback) {
 }
 
 async function fetchSingleBrowserModule(mod, moodleOrigin) {
-  const MAX_BYTES = 2.5 * 1024 * 1024;
+  const MAX_BYTES = 15 * 1024 * 1024;
+  const MIME_EXT = {
+    'application/pdf': '.pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': '.docx',
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': '.pptx',
+    'text/plain': '.txt',
+    'text/markdown': '.md',
+    'text/csv': '.csv',
+  };
+  const ensureExt = (name, ctype) => {
+    if (/\.(pdf|docx|pptx|txt|md|html|htm|csv|json)$/i.test(name)) return name;
+    for (const [m, ext] of Object.entries(MIME_EXT)) {
+      if (ctype.includes(m)) return `${name}${ext}`;
+    }
+    return name;
+  };
   try {
     const res = await fetch(mod.url, { credentials: 'include' });
     if (!res.ok) return null;
@@ -369,7 +384,7 @@ async function fetchSingleBrowserModule(mod, moodleOrigin) {
       if (len > MAX_BYTES) return null;
       const buf = await res.arrayBuffer();
       if (!buf || buf.byteLength === 0 || buf.byteLength > MAX_BYTES) return null;
-      const fname = filenameFromResponse(res, `module_${mod.module_id}.pdf`);
+      const fname = ensureExt(filenameFromResponse(res, `module_${mod.module_id}`), ctype);
       if (!/\.(pdf|docx|pptx|txt|md|html|htm|csv|json)$/i.test(fname)) return null;
       return {
         module_id: mod.module_id,
@@ -385,30 +400,29 @@ async function fetchSingleBrowserModule(mod, moodleOrigin) {
       (html.match(/https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/(?:watch\?[^\s"'<>)]+|embed\/[^\s"'<>/?)]+)|youtu\.be\/[^\s"'<>/?)]+)/gi) || [])
     )).slice(0, 3);
 
-    if (mod.modname === 'resource' || mod.modname === 'folder') {
-      const fileMatch = html.match(/href=["']([^"']*pluginfile\.php[^"']+\.(?:pdf|docx|pptx|txt|md|csv)(?:\?[^"']*)?)["']/i);
-      if (fileMatch) {
-        try {
-          const fUrl = new URL(fileMatch[1].replace(/&amp;/g, '&'), moodleOrigin);
-          if (fUrl.origin === moodleOrigin) {
-            const fRes = await fetch(fUrl.href, { credentials: 'include' });
-            if (fRes.ok) {
-              const fLen = Number(fRes.headers?.get?.('content-length') || 0);
-              if (fLen <= MAX_BYTES) {
-                const buf = await fRes.arrayBuffer();
-                if (buf && buf.byteLength > 0 && buf.byteLength <= MAX_BYTES) {
-                  return {
-                    module_id: mod.module_id,
-                    text_excerpt: ytLinks.map(u => `YouTube URL: ${u}`).join('\n') || null,
-                    attachment_filename: filenameFromResponse(fRes, `module_${mod.module_id}.pdf`),
-                    attachment_base64: arrayBufferToBase64(buf),
-                  };
-                }
+    const fileMatch = html.match(/(?:href|src|data)=["']([^"']*pluginfile\.php[^"']+\.(?:pdf|docx|pptx|txt|md|csv)(?:\?[^"']*)?)["']/i);
+    if (fileMatch) {
+      try {
+        const fUrl = new URL(fileMatch[1].replace(/&amp;/g, '&'), moodleOrigin);
+        if (fUrl.origin === moodleOrigin) {
+          const fRes = await fetch(fUrl.href, { credentials: 'include' });
+          if (fRes.ok) {
+            const fLen = Number(fRes.headers?.get?.('content-length') || 0);
+            if (fLen <= MAX_BYTES) {
+              const buf = await fRes.arrayBuffer();
+              if (buf && buf.byteLength > 0 && buf.byteLength <= MAX_BYTES) {
+                const fCtype = (fRes.headers?.get?.('content-type') || '').toLowerCase();
+                return {
+                  module_id: mod.module_id,
+                  text_excerpt: ytLinks.map(u => `YouTube URL: ${u}`).join('\n') || null,
+                  attachment_filename: ensureExt(filenameFromResponse(fRes, `module_${mod.module_id}`), fCtype),
+                  attachment_base64: arrayBufferToBase64(buf),
+                };
               }
             }
           }
-        } catch {}
-      }
+        }
+      } catch {}
     }
 
     const text = extractReadableHtmlText(html);
@@ -421,11 +435,11 @@ async function fetchSingleBrowserModule(mod, moodleOrigin) {
 }
 
 async function syncCourseViaBrowser(moodleOrigin, portalUrl, courseId, courseTitle, shortname) {
-  const courseRes = await fetch(`${moodleOrigin}/course/view.php?id=${Number(courseId)}`, { credentials: 'include' });
-  const courseHtml = await courseRes.text().catch(() => '');
+  const courseRes = await moodleFetch(moodleOrigin, `${moodleOrigin}/course/view.php?id=${Number(courseId)}`);
+  const courseHtml = courseRes.text || '';
   const isLogin = (courseRes.url && courseRes.url.includes('/login/')) ||
     (courseHtml.includes('name="username"') && courseHtml.includes('name="password"'));
-  if (!courseRes.ok || isLogin || !courseHtml) {
+  if (!courseRes.ok || isLogin || !courseHtml || courseHtml.includes('Just a moment')) {
     return { success: false, status: 401, needsLogin: true, error: 'Не вдалося завантажити сторінку курсу в Moodle.' };
   }
 

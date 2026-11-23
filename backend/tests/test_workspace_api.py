@@ -2227,4 +2227,52 @@ async def test_prefetch_academic_snapshot_persists_grades_without_visiting_tab(i
     assert saved[0]["grade_items"][0]["gradeformatted"] == "94.50"
 
 
+def test_moodle4_item_class_on_all_tds_preserves_individual_grade_rows():
+    """Moodle 4.x user-grade tables put 'item' class on every td; individual rows must not be overwritten or dropped."""
+    from app.services.moodle_client import MoodleClient
+
+    html = """
+    <table class="user-grade">
+      <tbody>
+        <tr class="category">
+          <th class="level1 category" colspan="5">Лабораторні роботи</th>
+        </tr>
+        <tr>
+          <th class="level2 item column-itemname">Лабораторна 1</th>
+          <td class="level2 item column-weight">20,00 %</td>
+          <td class="level2 item column-grade">18,50</td>
+          <td class="level2 item column-range">0–20</td>
+          <td class="level2 item column-percentage">92,50 %</td>
+          <td class="level2 item column-feedback">Добре</td>
+        </tr>
+        <tr>
+          <th class="level2 item column-itemname">Лабораторна 2</th>
+          <td class="level2 item column-weight">20,00 %</td>
+          <td class="level2 item column-grade">-</td>
+          <td class="level2 item column-range">0–20</td>
+          <td class="level2 item column-percentage">-</td>
+          <td class="level2 item column-feedback"></td>
+        </tr>
+        <tr class="coursetotal">
+          <th class="level1 baggt column-itemname">Підсумок курсу</th>
+          <td class="level1 baggt column-weight">-</td>
+          <td class="level1 baggt column-grade">18,50</td>
+          <td class="level1 baggt column-range">0–100</td>
+          <td class="level1 baggt column-percentage">18,50 %</td>
+          <td class="level1 baggt column-feedback"></td>
+        </tr>
+      </tbody>
+    </table>
+    """
+    items = MoodleClient()._parse_user_grades_html(html)
+    names = [it["itemname"] for it in items]
+    assert names == ["Лабораторна 1", "Лабораторна 2", "Підсумок курсу"]
+    assert items[0]["itemtype"] == "mod"
+    assert items[0]["gradeformatted"] == "18,50"
+    assert items[0]["feedback"] == "Добре"
+    assert items[1]["itemtype"] == "mod"
+    assert items[1]["gradeformatted"] == "-"
+    assert items[2]["itemtype"] == "course"
+
+
 

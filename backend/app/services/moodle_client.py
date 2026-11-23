@@ -1969,21 +1969,28 @@ class MoodleClient:
                 range_str = ""
                 pct_str = ""
                 feedback_str = ""
+                has_grade_cell = False
 
                 for cell in cells:
                     c_cls_set = {c.lower() for c in cell.classes}
                     c_cls = " ".join(c_cls_set)
+                    c_headers = (cell.attrs.get("headers") or "").lower()
                     txt = _cell_text(cell)
-                    if "column-itemname" in c_cls or "item" in c_cls_set or (cell.tag == "th" and not item_name):
-                        item_name = txt
-                    elif "column-grade" in c_cls or "grade" in c_cls_set:
+                    if "column-grade" in c_cls or "grade" in c_cls_set or re.search(r"\bgrade\b", c_headers):
                         grade_str = txt
-                    elif "column-range" in c_cls or "range" in c_cls_set:
+                        has_grade_cell = True
+                    elif "column-range" in c_cls or "range" in c_cls_set or re.search(r"\brange\b", c_headers):
                         range_str = txt
-                    elif "column-percentage" in c_cls or "percentage" in c_cls_set:
+                    elif "column-percentage" in c_cls or "percentage" in c_cls_set or re.search(r"\bpercentage\b", c_headers):
                         pct_str = txt
-                    elif "column-feedback" in c_cls or "feedback" in c_cls_set:
+                    elif "column-feedback" in c_cls or "feedback" in c_cls_set or re.search(r"\bfeedback\b", c_headers):
                         feedback_str = txt
+                    elif any(k in c_cls for k in ("column-weight", "column-lettergrade", "column-rank", "column-average", "column-contribution")):
+                        continue
+                    elif "column-itemname" in c_cls or "itemname" in c_cls_set or (cell.tag == "th" and not item_name):
+                        item_name = txt
+                    elif "item" in c_cls_set and not item_name:
+                        item_name = txt
 
                 if not item_name and cells[0].tag == "th":
                     item_name = _cell_text(cells[0])
@@ -2013,7 +2020,9 @@ class MoodleClient:
                     )
                 )
 
-                if not is_course_total and not grade_str and not pct_str and not range_str and not feedback_str:
+                if not is_course_total and not is_category_row and not has_grade_cell and not grade_str and not pct_str and not range_str and not feedback_str:
+                    continue
+                if is_category_row and not has_grade_cell and not grade_str and not pct_str and not range_str and not feedback_str:
                     continue
 
                 grademin = None

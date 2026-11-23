@@ -85,6 +85,14 @@ async def get_my_courses(
             detail=f"Moodle error fetching courses: {exc.message}",
         )
 
+    cache = get_academic_cache()
+    site_url = session.get("site_url")
+    user_id = session.get("user_id")
+    if user_id and cache.get(site_url, user_id, "grades_warmed") is None:
+        cache.set(site_url, user_id, "grades_warmed", True, ttl_seconds=600.0)
+        from app.routers.auth import _schedule_prefetch
+        _schedule_prefetch(session)
+
     return [
         CourseSummary(
             id=c["id"],

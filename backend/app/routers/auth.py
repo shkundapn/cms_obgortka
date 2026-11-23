@@ -58,10 +58,19 @@ async def _prefetch_academic_snapshot(session_data: Dict[str, Any]) -> None:
                 token=token, user_id=user_id, auth_type=auth_type, sesskey=sesskey, base_url=site_url
             )
             cache.set(site_url, user_id, "courses", raw_courses, ttl_seconds=300.0)
+    except Exception:
+        pass
 
+    try:
         if cache.get(site_url, user_id, "assignments", "all") is None:
             from app.routers.assignments import get_my_assignments
             await get_my_assignments(course_id=None, refresh=True, session=session_data)
+    except Exception:
+        pass
+
+    try:
+        from app.routers.grades import fetch_and_cache_user_grades
+        await fetch_and_cache_user_grades(session=session_data, course_id=None, refresh=False)
     except Exception:
         pass
 

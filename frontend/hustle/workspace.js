@@ -74,6 +74,10 @@
     }
     try {
       account=await UI.api('/api/auth/status'); if(turn!==generation)return;
+      if(account.moodle_paired && !window.__hustleGradesWarmed) {
+        window.__hustleGradesWarmed = true;
+        UI.api('/api/grades').catch(() => {});
+      }
       const name=account.fullname || account.email || account.moodle_username || 'Гість';
       document.querySelectorAll('[data-name]').forEach(el=>el.textContent=name);
       document.querySelectorAll('[data-initial]').forEach(el=>el.textContent=name[0]);

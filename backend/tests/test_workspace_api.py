@@ -2178,4 +2178,53 @@ def test_grades_empty_not_cached_cf_ajax_detected_and_sqlite_fallback(isolated_s
     assert refresh_blocked.status_code == 502
 
 
+@pytest.mark.asyncio
+async def test_prefetch_academic_snapshot_persists_grades_without_visiting_tab(isolated_store, monkeypatch):
+    """Background academic prefetch after login/pairing warms and persists cached_grades in SQLite."""
+    import httpx
+    from app.routers.auth import _prefetch_academic_snapshot
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/lib/ajax/service.php":
+            info = request.url.params.get("info", "")
+            if info == "core_course_get_enrolled_courses_by_timeline_classification":
+                return httpx.Response(
+                    200,
+                    json=[{"error": False, "data": {"courses": [{"id": 9600, "shortname": "C9600", "fullname": "Algorithms"}]}}],
+                )
+            return httpx.Response(200, json=[{"error": True, "exception": {"message": "AJAX disabled"}}])
+        if path == "/grade/report/user/index.php":
+            return httpx.Response(
+                200,
+                headers={"Content-Type": "text/html"},
+                content=b'<table class="user-grade"><tbody><tr class="coursetotal"><th>Course Total</th><td class="column-grade">94.50</td></tr></tbody></table>',
+            )
+        return httpx.Response(404)
+
+    orig_async_client = httpx.AsyncClient
+
+    class PatchedAsyncClient(orig_async_client):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", PatchedAsyncClient)
+    monkeypatch.setattr("app.routers.grades.get_workspace_store", lambda: isolated_store)
+
+    session_data = {
+        "site_url": "https://learn.ucu.edu.ua",
+        "user_id": 77123,
+        "moodle_token": "MoodleSession=pref_tok",
+        "auth_type": "cookie",
+        "sesskey": "sPref",
+    }
+    await _prefetch_academic_snapshot(session_data)
+
+    saved = isolated_store.load_user_grades("https://learn.ucu.edu.ua", 77123)
+    assert len(saved) == 1
+    assert saved[0]["course_id"] == 9600
+    assert saved[0]["grade_items"][0]["gradeformatted"] == "94.50"
+
+
 

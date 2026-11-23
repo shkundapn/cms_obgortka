@@ -25,6 +25,20 @@ async def get_my_grades(
     Fetch all grades, feedbacks, and course totals concurrently with per-user TTL caching
     and persistent SQLite fallback when Moodle is temporarily unreachable/blocked.
     """
+    return await fetch_and_cache_user_grades(
+        session=session,
+        course_id=course_id,
+        refresh=refresh,
+        request=request,
+    )
+
+
+async def fetch_and_cache_user_grades(
+    session: Dict[str, Any],
+    course_id: Optional[int] = None,
+    refresh: bool = False,
+    request: Optional[Request] = None,
+) -> GradeOverviewResponse:
     site_url = session.get("site_url")
     client = MoodleClient(base_url=site_url)
     token = session["moodle_token"]
@@ -40,10 +54,11 @@ async def get_my_grades(
         if not target_courses:
             fallback_name = f"Course #{course_id}"
             try:
-                owner = resolve_workspace_owner(request, response=None, auto_issue=False)
-                bundle = store.get_course_bundle(int(course_id), owner_id=owner.owner_id)
-                if bundle and bundle.get("course"):
-                    fallback_name = bundle["course"].title or fallback_name
+                if request is not None:
+                    owner = resolve_workspace_owner(request, response=None, auto_issue=False)
+                    bundle = store.get_course_bundle(int(course_id), owner_id=owner.owner_id)
+                    if bundle and bundle.get("course"):
+                        fallback_name = bundle["course"].title or fallback_name
             except Exception:
                 pass
             target_courses = [{"id": course_id, "fullname": fallback_name}]

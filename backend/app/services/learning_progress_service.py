@@ -521,8 +521,14 @@ def get_course_learning_progress(
             q_passed = bool(p["quizzes_passed"]) if p else False
             q_correct = int(p["quizzes_correct"]) if p else 0
             q_total = int(p["quizzes_total"]) if p else 0
-            t_score = p["tutor_score"] if p else None
+            raw_t_score = p["tutor_score"] if p else None
             t_passed = bool(p["tutor_passed"]) if p else False
+            has_tutor_eval = bool(
+                p and raw_t_score is not None and (
+                    t_passed or (p["tutor_feedback"] or "").strip() or (p["tutor_answer"] or "").strip()
+                )
+            )
+            t_score = raw_t_score if has_tutor_eval else None
             completed = bool(p["completed"]) if p else False
 
             if completed:

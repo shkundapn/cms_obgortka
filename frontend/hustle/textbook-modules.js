@@ -122,7 +122,8 @@
             const url = buildModuleUrl(courseId, topicIndex, mid, nodeId);
             const isDone = Boolean(mp?.completed);
             const vcCount = (b.video_concepts || []).length;
-            const tutorScore = mp?.tutor_score;
+            const hasTutorEval = Boolean(mp?.tutor_passed || (mp?.tutor_feedback && String(mp.tutor_feedback).trim()));
+            const tutorScore = hasTutorEval ? mp?.tutor_score : null;
             const qPassed = Boolean(mp?.quizzes_passed);
             const desc = b.short_description || (b.key_takeaways?.[0] || '');
 
@@ -167,7 +168,8 @@
     window.__hustleActiveModuleQuizzes = quizzes;
     const qCacheKey = `${courseId}:${topicIndex}:${moduleId}`;
     const savedQuizRes = inlineQuizResults.get(qCacheKey);
-    const savedTutorRes = inlineTutorResults.get(qCacheKey) || (mp?.tutor_score != null ? {
+    const hasSavedTutorEval = Boolean(mp?.tutor_passed || (mp?.tutor_feedback && String(mp.tutor_feedback).trim()));
+    const savedTutorRes = inlineTutorResults.get(qCacheKey) || (hasSavedTutorEval && mp?.tutor_score != null ? {
       score: mp.tutor_score,
       passed: mp.tutor_passed,
       feedback: mp.tutor_feedback,
@@ -294,7 +296,7 @@
           <div class="tm-gate-box" data-tm-tutor-box>
             <div class="tm-gate-head">
               <h3>🤖 Крок 2: Відповідь AI-тютору (мінімум 4/10)</h3>
-              ${mp?.tutor_passed ? `<span class="tm-badge ok">✓ Зараховано (${mp.tutor_score}/10)</span>` : mp?.tutor_score != null ? `<span class="tm-badge" style="background:#ffe4e6;color:#9f1239;">Оцінка ${mp.tutor_score}/10 (потрібно ≥ 4)</span>` : '<span class="tm-badge tutor">Поріг: 4/10</span>'}
+              ${savedTutorRes?.passed || mp?.tutor_passed ? `<span class="tm-badge ok">✓ Зараховано (${savedTutorRes?.score ?? mp.tutor_score}/10)</span>` : savedTutorRes?.score != null ? `<span class="tm-badge" style="background:#ffe4e6;color:#9f1239;">Оцінка ${savedTutorRes.score}/10 (потрібно ≥ 4)</span>` : '<span class="tm-badge tutor">Поріг: 4/10</span>'}
             </div>
 
             <div class="tm-tutor-prompt">${math(tutorQ)}</div>

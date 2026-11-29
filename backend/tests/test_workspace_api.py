@@ -2275,4 +2275,72 @@ def test_moodle4_item_class_on_all_tds_preserves_individual_grade_rows():
     assert items[2]["itemtype"] == "course"
 
 
+@pytest.mark.asyncio
+async def test_get_user_courses_includes_past_future_hidden_and_paginates(monkeypatch):
+    """NULP/Moodle courses with past enddate, future startdate, hidden flag, or pagination must all be returned."""
+    import json
+    import httpx
+    from app.services.moodle_client import MoodleClient
+
+    mode = {"support_all_inc": True}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/lib/ajax/service.php":
+            body = json.loads(request.content.decode("utf-8"))
+            args = body[0]["args"]
+            cls = args.get("classification")
+            off = args.get("offset", 0)
+            if cls == "allincludinghidden":
+                if not mode["support_all_inc"]:
+                    return httpx.Response(200, json=[{"error": True, "exception": {"message": "Invalid classification"}}])
+                if off == 0:
+                    return httpx.Response(200, json=[{"error": False, "data": {
+                        "courses": [
+                            {"id": 101, "shortname": "C101", "fullname": "In-Progress Course"},
+                            {"id": 102, "shortname": "C102", "fullname": "Past Enddate Course"},
+                        ],
+                        "nextoffset": 2,
+                    }}])
+                if off == 2:
+                    return httpx.Response(200, json=[{"error": False, "data": {
+                        "courses": [
+                            {"id": 103, "shortname": "C103", "fullname": "Future & Hidden Course"},
+                        ],
+                        "nextoffset": 3,
+                    }}])
+                return httpx.Response(200, json=[{"error": False, "data": {"courses": [], "nextoffset": off}}])
+            if cls == "all":
+                return httpx.Response(200, json=[{"error": False, "data": {
+                    "courses": [
+                        {"id": 201, "shortname": "C201", "fullname": "Current Course"},
+                        {"id": 202, "shortname": "C202", "fullname": "Past Course"},
+                    ]
+                }}])
+            if cls == "hidden":
+                return httpx.Response(200, json=[{"error": False, "data": {
+                    "courses": [
+                        {"id": 203, "shortname": "C203", "fullname": "Hidden Course"},
+                    ]
+                }}])
+        return httpx.Response(404)
+
+    orig_async_client = httpx.AsyncClient
+
+    class PatchedAsyncClient(orig_async_client):
+        def __init__(self, *args, **kwargs):
+            kwargs["transport"] = httpx.MockTransport(handler)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", PatchedAsyncClient)
+
+    client = MoodleClient(base_url="https://vns.lpnu.ua")
+    courses_v1 = await client.get_user_courses(token="vns_tok", user_id=55, auth_type="cookie", sesskey="s1")
+    assert [c["id"] for c in courses_v1] == [101, 102, 103]
+
+    # Older Moodle without 'allincludinghidden' falls back to 'all' + 'hidden' merged.
+    mode["support_all_inc"] = False
+    courses_v2 = await client.get_user_courses(token="vns_tok", user_id=55, auth_type="cookie", sesskey="s1")
+    assert [c["id"] for c in courses_v2] == [201, 202, 203]
+
+
 

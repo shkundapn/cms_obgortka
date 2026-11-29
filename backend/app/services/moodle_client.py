@@ -858,28 +858,102 @@ class MoodleClient:
 
         # 1. Cookie Authentication (SSO / Web Session)
         if auth_type == "cookie" and sesskey:
-            # 1a. Try timeline classifications (inprogress, all, past, future)
-            for classification in ("inprogress", "all", "future", "past"):
-                try:
+            async def _fetch_classification(classification: str) -> List[Dict[str, Any]]:
+                collected: List[Dict[str, Any]] = []
+                seen_ids: set[int] = set()
+                offset = 0
+                for _ in range(10):
                     res = await self.call_ajax_ws(
                         "core_course_get_enrolled_courses_by_timeline_classification",
                         cookie=token,
                         sesskey=sesskey,
-                        args={"classification": classification, "limit": 0, "offset": 0, "sort": "fullname"},
+                        args={"classification": classification, "limit": 0, "offset": offset, "sort": "fullname"},
                         base_url=target_base,
                     )
-                    raw_courses = res.get("courses", []) if isinstance(res, dict) else []
-                    if raw_courses:
-                        return self._format_courses_list(raw_courses)
+                    batch = res.get("courses", []) if isinstance(res, dict) else []
+                    if not isinstance(batch, list) or not batch:
+                        break
+                    added = 0
+                    for item in batch:
+                        cid = int(item.get("id") or 0)
+                        if cid > 0 and cid not in seen_ids:
+                            seen_ids.add(cid)
+                            collected.append(item)
+                            added += 1
+                    next_off = res.get("nextoffset") if isinstance(res, dict) else None
+                    if (
+                        isinstance(next_off, int)
+                        and next_off > offset
+                        and added > 0
+                    ):
+                        offset = next_off
+                    else:
+                        break
+                return collected
+
+            def _merge_raw(target: List[Dict[str, Any]], seen: set[int], incoming: List[Dict[str, Any]]) -> None:
+                for item in incoming:
+                    cid = int(item.get("id") or 0)
+                    if cid > 0 and cid not in seen:
+                        seen.add(cid)
+                        target.append(item)
+
+            # 1a. Prefer 'allincludinghidden' (Moodle 3.8+: inprogress + future + past + hidden),
+            # then fall back to 'all' + 'hidden', then merge 'inprogress' + 'future' + 'past' + 'hidden'.
+            merged_raw: List[Dict[str, Any]] = []
+            merged_seen: set[int] = set()
+            got_all_including_hidden = False
+            try:
+                all_inc = await _fetch_classification("allincludinghidden")
+                if all_inc:
+                    _merge_raw(merged_raw, merged_seen, all_inc)
+                    got_all_including_hidden = True
+            except MoodleAuthError as e:
+                if e.error_code == "upstream_blocked":
+                    blocked_error = blocked_error or e
+                else:
+                    raise
+            except Exception as e:
+                if "403" in str(e) and blocked_error is None:
+                    blocked_error = MoodleAuthError(str(e), error_code="upstream_blocked")
+                logger.debug(f"AJAX timeline classification 'allincludinghidden' failed: {e}")
+
+            if not got_all_including_hidden and blocked_error is None:
+                got_all = False
+                try:
+                    all_visible = await _fetch_classification("all")
+                    if all_visible:
+                        _merge_raw(merged_raw, merged_seen, all_visible)
+                        got_all = True
                 except MoodleAuthError as e:
                     if e.error_code == "upstream_blocked":
                         blocked_error = blocked_error or e
-                        break
-                    raise
+                    else:
+                        raise
                 except Exception as e:
                     if "403" in str(e) and blocked_error is None:
                         blocked_error = MoodleAuthError(str(e), error_code="upstream_blocked")
-                    logger.debug(f"AJAX timeline classification '{classification}' failed: {e}")
+                    logger.debug(f"AJAX timeline classification 'all' failed: {e}")
+
+                fallback_buckets = ("hidden",) if got_all else ("inprogress", "future", "past", "hidden")
+                if blocked_error is None:
+                    for classification in fallback_buckets:
+                        try:
+                            bucket = await _fetch_classification(classification)
+                            if bucket:
+                                _merge_raw(merged_raw, merged_seen, bucket)
+                        except MoodleAuthError as e:
+                            if e.error_code == "upstream_blocked":
+                                blocked_error = blocked_error or e
+                                break
+                            raise
+                        except Exception as e:
+                            if "403" in str(e) and blocked_error is None:
+                                blocked_error = MoodleAuthError(str(e), error_code="upstream_blocked")
+                            logger.debug(f"AJAX timeline classification '{classification}' failed: {e}")
+
+            if merged_raw:
+                return self._format_courses_list(merged_raw)
 
             # 1b. Try recent courses
             if blocked_error is None:
@@ -899,13 +973,15 @@ class MoodleClient:
                 except Exception:
                     pass
 
-            # 1c. Universal HTML Fallback: scrape user's dashboard (/my/courses.php or /my/ or /)
+            # 1c. Universal HTML Fallback: scrape user's dashboard (/my/courses.php, /my/, /)
             if blocked_error is None:
                 try:
                     headers = {
                         "Cookie": f"MoodleSession={token}",
                         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
                     }
+                    html_courses: List[Dict[str, Any]] = []
+                    html_seen: set[int] = set()
                     async with httpx.AsyncClient(timeout=self.settings.MOODLE_REQUEST_TIMEOUT, follow_redirects=True, headers=headers) as client:
                         for endpoint in ("/my/courses.php", "/my/", "/"):
                             resp = await client.get(f"{target_base}{endpoint}")
@@ -915,9 +991,13 @@ class MoodleClient:
                                 )
                                 break
                             if resp.status_code == 200:
-                                courses = self.parse_moodle_courses_from_html(resp.text)
-                                if courses:
-                                    return courses
+                                for c in self.parse_moodle_courses_from_html(resp.text):
+                                    cid = int(c.get("id") or 0)
+                                    if cid > 0 and cid not in html_seen:
+                                        html_seen.add(cid)
+                                        html_courses.append(c)
+                    if html_courses:
+                        return html_courses
                 except Exception as e:
                     logger.warning(f"HTML courses scraping fallback failed: {e}")
 
@@ -952,8 +1032,8 @@ class MoodleClient:
         courses = []
         seen_ids = set()
 
-        # Find course links: /course/view.php?id=123
-        course_link_pattern = re.compile(r'href=["\'][^"\']*\/course\/view\.php\?id=(\d+)[^"\']*["\'][^>]*>(.*?)<\/a>', re.DOTALL | re.IGNORECASE)
+        # Find course links: /course/view.php?id=123 (including when other query params precede id)
+        course_link_pattern = re.compile(r'href=["\'][^"\']*\/course\/view\.php\?[^"\']*\bid=(\d+)[^"\']*["\'][^>]*>(.*?)<\/a>', re.DOTALL | re.IGNORECASE)
         for m in course_link_pattern.finditer(html):
             cid = int(m.group(1))
             if cid in seen_ids or cid <= 1:

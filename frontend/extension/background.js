@@ -256,49 +256,93 @@ function extractCoursesFromHtml(html) {
 }
 
 async function fetchCoursesViaBrowser(moodleOrigin) {
-  const myRes = await fetch(`${moodleOrigin}/my/`, { credentials: 'include' });
-  const myHtml = await myRes.text().catch(() => '');
+  const myRes = await moodleFetch(moodleOrigin, `${moodleOrigin}/my/`);
+  const myHtml = myRes.text || '';
   const isLogin = (myRes.url && myRes.url.includes('/login/')) ||
     (myHtml.includes('name="username"') && myHtml.includes('name="password"'));
-  if (!myRes.ok || isLogin) {
-    return { success: false, status: 401, needsLogin: true, error: 'Увійди в Moodle повторно.' };
+  if (!myRes.ok || isLogin || myHtml.includes('Just a moment')) {
+    return { success: false, status: myRes.status === 403 ? 403 : 401, needsLogin: myRes.status !== 403, error: myRes.status === 403 ? 'Відкрий вкладку Moodle у браузері та натисни «Повторити».' : 'Увійди в Moodle повторно.' };
   }
   const sessMatch = myHtml.match(/"sesskey"\s*:\s*"([a-zA-Z0-9]+)"/) || myHtml.match(/sesskey=([a-zA-Z0-9]+)/);
   const sesskey = sessMatch ? sessMatch[1] : '';
   if (sesskey) {
-    for (const classification of ['all', 'inprogress']) {
-      try {
-        const ajaxRes = await fetch(
-          `${moodleOrigin}/lib/ajax/service.php?sesskey=${encodeURIComponent(sesskey)}&info=core_course_get_enrolled_courses_by_timeline_classification`,
-          {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify([{
-              index: 0,
-              methodname: 'core_course_get_enrolled_courses_by_timeline_classification',
-              args: { offset: 0, limit: 0, classification, sort: 'fullname' },
-            }]),
-          }
+    const fetchBucket = async (classification) => {
+      const collected = [];
+      const seen = new Set();
+      let offset = 0;
+      for (let page = 0; page < 10; page++) {
+        const data = await callMoodleAjax(
+          moodleOrigin,
+          sesskey,
+          'core_course_get_enrolled_courses_by_timeline_classification',
+          { offset, limit: 0, classification, sort: 'fullname' }
         );
-        if (ajaxRes.ok) {
-          const payload = await ajaxRes.json().catch(() => null);
-          const courses = Array.isArray(payload) && payload[0] && !payload[0].error ? payload[0].data?.courses : null;
-          if (Array.isArray(courses) && courses.length) {
-            return { success: true, courses };
+        const batch = Array.isArray(data?.courses) ? data.courses : [];
+        if (!batch.length) break;
+        let added = 0;
+        for (const c of batch) {
+          const cid = Number(c?.id || 0);
+          if (cid > 0 && !seen.has(cid)) {
+            seen.add(cid);
+            collected.push(c);
+            added++;
           }
         }
+        const nextOffset = Number(data?.nextoffset || 0);
+        if (nextOffset > offset && added > 0) {
+          offset = nextOffset;
+        } else {
+          break;
+        }
+      }
+      return collected;
+    };
+
+    const merged = new Map();
+    const addAll = (list) => {
+      for (const c of list || []) {
+        const cid = Number(c?.id || 0);
+        if (cid > 0 && !merged.has(cid)) merged.set(cid, c);
+      }
+    };
+
+    try {
+      const allInc = await fetchBucket('allincludinghidden');
+      addAll(allInc);
+    } catch {}
+
+    if (!merged.size) {
+      let gotAll = false;
+      try {
+        const allVis = await fetchBucket('all');
+        if (allVis.length) {
+          addAll(allVis);
+          gotAll = true;
+        }
       } catch {}
+      const extraBuckets = gotAll ? ['hidden'] : ['inprogress', 'future', 'past', 'hidden'];
+      for (const cls of extraBuckets) {
+        try {
+          addAll(await fetchBucket(cls));
+        } catch {}
+      }
+    }
+
+    if (merged.size) {
+      return { success: true, courses: Array.from(merged.values()) };
     }
   }
-  let courses = extractCoursesFromHtml(myHtml);
-  if (!courses.length) {
-    try {
-      const cpRes = await fetch(`${moodleOrigin}/my/courses.php`, { credentials: 'include' });
-      if (cpRes.ok) courses = extractCoursesFromHtml(await cpRes.text());
-    } catch {}
-  }
-  return { success: true, courses };
+  const htmlCourses = new Map();
+  for (const c of extractCoursesFromHtml(myHtml)) htmlCourses.set(c.id, c);
+  try {
+    const cpRes = await moodleFetch(moodleOrigin, `${moodleOrigin}/my/courses.php`);
+    if (cpRes.ok && cpRes.text) {
+      for (const c of extractCoursesFromHtml(cpRes.text)) {
+        if (!htmlCourses.has(c.id)) htmlCourses.set(c.id, c);
+      }
+    }
+  } catch {}
+  return { success: true, courses: Array.from(htmlCourses.values()) };
 }
 
 function arrayBufferToBase64(buffer) {

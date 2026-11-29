@@ -320,7 +320,12 @@ def test_google_calendar_oauth_callback_and_two_way_sync(cal_env, monkeypatch, q
     assert cb.status_code == 302
     assert cb.headers["location"] == return_path
 
-    overview = client.get("/api/calendar/overview").json()
+    now_utc = datetime.now(timezone.utc)
+    ov_window = {
+        "start": (now_utc - timedelta(days=1)).isoformat(),
+        "end": (now_utc + timedelta(days=7)).isoformat(),
+    }
+    overview = client.get("/api/calendar/overview", params=ov_window).json()
     assert any(s["provider"] == "google" and "student@ucu.edu.ua" in s["title"] for s in overview["sources"])
     assert any(e["title"] == "Зустріч у Google" and e["source_type"] == "google" for e in overview["events"])
     assert not any(e["title"] == "Echo" for e in overview["events"])
@@ -353,7 +358,7 @@ def test_google_calendar_oauth_callback_and_two_way_sync(cal_env, monkeypatch, q
         ]
     })
     assert sel.status_code == 200
-    ov2 = client.get("/api/calendar/overview").json()
+    ov2 = client.get("/api/calendar/overview", params=ov_window).json()
     assert any(e["title"] == "Лекція PSA-25-B" and "PSA-25-B" in e["description"] for e in ov2["events"])
 
 

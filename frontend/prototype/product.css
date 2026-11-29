@@ -62,8 +62,8 @@ button, select { cursor: pointer; }
 .sidebar-support-copy strong { font-size: .78rem; font-weight: 750; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sidebar-support-copy span { font-size: .68rem; color: #7a6674; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sidebar-support-arrow { font-size: .82rem; font-weight: 750; flex-shrink: 0; }
-.sidebar-profile { display: flex; align-items: center; gap: .65rem; font-size: .8125rem; font-weight: 750; text-decoration: none; padding: .25rem; border-top: 1px solid #dfd4d0; padding-top: .65rem; min-width: 0; max-width: 100%; box-sizing: border-box; }
-.sidebar-profile [data-name] { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sidebar-profile { display: flex; align-items: center; gap: .55rem; font-size: .8125rem; font-weight: 750; text-decoration: none; padding: .25rem; border-top: 1px solid #dfd4d0; padding-top: .65rem; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.sidebar-profile [data-name] { flex: 1; min-width: 0; white-space: normal; overflow-wrap: break-word; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .sidebar-profile > span:last-child { flex-shrink: 0; }
 .profile-avatar { display: inline-grid; place-items: center; width: 2.3rem; height: 2.3rem; border-radius: 50%; background: var(--lilac); color: var(--plum); font-weight: 800; font-size: .8rem; flex-shrink: 0; }
 .workspace-body { margin-left: 14rem; min-width: 0; }

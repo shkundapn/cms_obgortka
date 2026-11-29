@@ -4,7 +4,7 @@
 .sidebar .wordmark { margin-bottom: 2.2rem; color: #341732; }
 .sidebar .wordmark span { color: #ae3d6e; }
 .sidebar .wordmark .folded-h { width: .92em; height: 1.02em; margin-inline-end: .025em; }
-.sidebar .sidebar-profile { font-size: .9rem; }
+.sidebar .sidebar-profile { font-size: .82rem; }
 .workspace-body {
   --workspace-content-max: 100rem;
   --workspace-gutter: clamp(1.2rem, 3vw, 3rem);

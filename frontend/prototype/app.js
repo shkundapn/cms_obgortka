@@ -23,7 +23,7 @@
     const reward = window.HustleRewards?.activeAvatar();
     const avatar = reward?.id || avatars[seed % avatars.length];
     const avatarSrc = reward ? `assets/mascot/${reward.pose}.webp` : `avatars/${avatar}.svg`;
-    document.querySelectorAll('[data-name]').forEach(el => el.textContent = name);
+    document.querySelectorAll('[data-name]').forEach(el => { el.textContent = name; el.title = name; });
     document.querySelectorAll('[data-initial]').forEach(el => {
       if (el.dataset.avatar === avatar) return;
       el.dataset.avatar = avatar;
